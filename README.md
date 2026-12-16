@@ -6,6 +6,31 @@ Cove runs the real Docker Engine (29.x) in a minimal Linux VM. The VMM is
 written from scratch on Hypervisor.framework, so every layer can be tuned for
 idle cost. It's free for commercial use under Apache-2.0 OR MIT.
 
+## Install
+
+Needs an Apple silicon Mac with macOS 15 or later.
+
+* **Homebrew:** `brew install --cask m-akcan/cove/cove`. This installs
+  Cove.app and the `cove` command.
+* **Download:** open `Cove-<version>.dmg` from the
+  [releases](https://github.com/m-akcan/cove/releases) and drag Cove to
+  Applications. The `cove` command is inside the app at
+  `Cove.app/Contents/Helpers/cove`; link it into your PATH if you want it.
+
+Cove runs Docker's engine but doesn't include the `docker` command. If you
+don't have it, run `brew install docker`. Then either
+`export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock` or run `cove context`
+and use `docker --context cove`. Your current docker context isn't changed.
+
+There are no releases yet: the repository is private, and releases need the
+signing setup below.
+
+## Build from source
+
+Needs Rust, Xcode's command line tools, and a working Docker (any) to build
+the Linux side. `COVE_BUILD_CONTEXT` names its docker context (default
+`orbstack`).
+
 ```bash
 make guest   # kernel + rootfs + agent (builds in containers)
 make         # host binary, signed with the hypervisor entitlement
@@ -49,6 +74,34 @@ noise is about ±0.15 s.
 The container list updates from the Docker events stream.
 Engine numbers are polled only while a window or the menu is visible.
 Logs and stats stream only for the open tab.
+
+## Releases
+
+`make release` builds `dist/Cove-<version>.dmg`. The app inside is signed with
+a Developer ID, notarized by Apple and stapled, so it opens on any Mac without
+warnings. It also writes the DMG's SHA-256 and a filled-in Homebrew cask,
+`dist/cove.rb`. It needs:
+
+* a "Developer ID Application" certificate in your keychain (Apple Developer
+  Program), or its name in `COVE_SIGN_IDENTITY` if you have several;
+* notarization credentials: a profile saved with
+  `xcrun notarytool store-credentials <name>`, passed as `COVE_NOTARY_PROFILE`.
+
+`COVE_SIGN_IDENTITY=- make release` builds the same DMG signed for your Mac
+only. That's useful for testing the steps, but on other Macs Gatekeeper
+blocks it (and kills the `cove` command if Homebrew installed it).
+
+Pushing a `v<version>` tag runs `.github/workflows/release.yml`:
+
+1. It builds the guest on an arm64 Linux runner and the app on a macOS
+   runner.
+2. With the signing secrets listed at the top of that file, it signs,
+   notarizes and creates a draft GitHub release to check and publish.
+   Without them it keeps an unsigned test DMG as a workflow artifact.
+
+The Homebrew tap is a separate public repository, `m-akcan/homebrew-cove`,
+with the release's `cove.rb` at `Casks/cove.rb`. Both releases and the tap
+need the repositories to be public.
 
 ## AI agents
 
