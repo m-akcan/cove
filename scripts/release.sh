@@ -71,10 +71,19 @@ notarize() {
 }
 
 echo "building Cove $VERSION, signed by: $IDENTITY"
-make build sign  # signs target/release/cove too, for dev use
+# keep this machine's paths (home folder, user name) out of the binaries
+CARGO_HOME_DIR=${CARGO_HOME:-$HOME/.cargo}
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$ROOT=/cove" \
+    make build sign  # signs target/release/cove too, for dev use
 COVE_SIGN_IDENTITY=$IDENTITY app/bundle.sh
 APP=$DIST/Cove.app
 codesign --verify --strict --deep "$APP"
+for b in "$APP/Contents/MacOS/Cove" "$APP/Contents/Helpers/cove"; do
+    if strings "$b" | grep -qF "$HOME"; then
+        strings "$b" | grep -F "$HOME" | head -3 >&2
+        die "$b contains paths under $HOME"
+    fi
+done
 
 # Notarize the app and staple its ticket first, so the app copied out of the
 # DMG opens without a network check too.

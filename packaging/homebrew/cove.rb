@@ -17,6 +17,13 @@ cask "cove" do
   app "Cove.app"
   binary "#{appdir}/Cove.app/Contents/Helpers/cove"
 
+  # stop the engine before its files go (uninstall and upgrade); containers
+  # stop with it and start again with the engine
+  uninstall_preflight do
+    system_command "#{appdir}/Cove.app/Contents/Helpers/cove",
+                   args:         ["stop"],
+                   must_succeed: false
+  end
   uninstall quit: "dev.cove.app"
 
   # images, containers and volumes live in ~/.cove/data.img
