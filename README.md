@@ -17,16 +17,18 @@ docker --context cove run --rm hello-world
 ## Numbers
 
 These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
-`--memory 2048` and all host cores. OrbStack ran alongside, carrying the user's
+`--memory 2048` (the default is 4096) and all host cores. OrbStack ran alongside, carrying the user's
 own 7 containers, so its idle figures are not a baseline and are left out.
 
 | | Cove |
 |---|---|
-| Cold start to `docker` ready | 0.73 s |
-| Idle memory (Activity Monitor / `phys_footprint`, Docker running, 0 containers) | ~236 MiB |
+| Cold start to `docker` ready | 0.6–0.75 s |
+| Idle memory (Activity Monitor / `phys_footprint`, Docker running, 0 containers) | ~236 MiB at `--memory 2048`, ~343 MiB at the default 4096 |
 | Idle CPU | ~0.5% of one core (0.3–0.45 s per minute) |
+| Data disk on the Mac after boot plus 2 image pulls | 250 MiB (sparse, TRIM-backed) |
 
-`bench/run.sh <engine>`: medians and throughput, two runs each.
+`make bench ENGINE=cove|orbstack` (`bench/run.sh`) reports medians and
+throughput; each figure below covers two runs.
 
 | | Cove | OrbStack |
 |---|---|---|
@@ -65,6 +67,9 @@ macOS                                         Linux guest (7.3.9, built-in only)
   never leave the macOS kernel. The agent, port forwarder and reaper block
   instead of polling. Guest housekeeping is stretched out (`stat_interval`,
   power-efficient workqueues, NO_HZ).
+* **Disk space goes back to macOS.** The data disk is a sparse file.
+  DISCARD/WRITE_ZEROES punch APFS holes, and the guest filesystem uses a
+  small journal with no reserved blocks.
 * **Memory goes back to macOS.**
   * Free page reporting returns freed guest blocks by remapping fresh
     anonymous memory (`hv_vm_unmap` + `MAP_FIXED` + `hv_vm_map`). The
@@ -91,10 +96,23 @@ macOS                                         Linux guest (7.3.9, built-in only)
 * **x86 images are not supported.** Rosetta for Linux is only available to
   Virtualization.framework VMs, not to a custom Hypervisor.framework VMM.
   qemu-user binfmt emulation is the planned (slow) fallback.
-* Requires macOS 15+ for the in-kernel GIC.
-* No GUI yet (phase 3); no native AI-agent sandboxes yet (phase 4).
+* **Networking is TCP plus DNS, IPv4 only.**
+  * No ICMP: `ping` fails.
+  * No UDP other than DNS: neither outbound UDP nor `-p …/udp` works.
+  * No IPv6 destinations (AAAA lookups do resolve).
+* **Bind-mount ownership is synthetic.**
+  * Files appear owned by the most recent non-root user that accessed the
+    mount, or by root if none has.
+  * `chown` is a no-op. macOS still enforces real access as your user.
+  * Two different non-root users writing to bind mounts at the same moment
+    can see brief permission errors.
+* **No inotify for edits made on the Mac.** Containers see changes within
+  about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
-* Files are presented as root-owned inside the VM.
+* Requires macOS 15+ for the in-kernel GIC.
+* No GUI yet (phase 3), and no native AI-agent sandboxes yet (phase 4).
+* Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
+  connection can delay others.
 
 ## Debugging
 

@@ -74,7 +74,7 @@ fn mount_data() {
     } else {
         if !has_ext4(dev) {
             log("formatting data disk");
-            sys::run("/sbin/mkfs.ext4", &["-q", "-F", "-L", "cove-data", "-O", "fast_commit", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev]);
+            sys::run("/sbin/mkfs.ext4", &["-q", "-F", "-L", "cove-data", "-O", "fast_commit", "-J", "size=128", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev]);
         }
         if let Err(e) = sys::mount(dev, "/var", "ext4", libc::MS_NOATIME, "commit=30") {
             log(&format!("mount data disk: {e}"));

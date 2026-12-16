@@ -335,7 +335,15 @@ fn sys(r: i32) -> Result<(), i32> {
     if r == 0 { Ok(()) } else { Err(to_linux(&io::Error::last_os_error())) }
 }
 
+/// Ownership presented to the guest: the most recent non-root caller's
+/// uid/gid (root otherwise). The guest kernel enforces mode bits against it
+/// (virtio-fs mounts use default_permissions), so non-root containers can
+/// use their bind mounts while root needs no ownership; macOS still checks
+/// real access as the Mac user. Packed as gid << 32 | uid.
+static OWNER: AtomicU64 = AtomicU64::new(0);
+
 fn attr_bytes(st: &libc::stat) -> [u8; 88] {
+    let owner = OWNER.load(Ordering::Relaxed);
     let mut b = [0u8; 88];
     let mut w = W(&mut b, 0);
     w.u64(st.st_ino);
@@ -349,8 +357,8 @@ fn attr_bytes(st: &libc::stat) -> [u8; 88] {
     w.u32(st.st_ctime_nsec as u32);
     w.u32(st.st_mode as u32);
     w.u32(st.st_nlink as u32);
-    w.u32(0); // uid: present host-user files as root-owned
-    w.u32(0); // gid
+    w.u32(owner as u32); // uid
+    w.u32((owner >> 32) as u32); // gid
     w.u32(st.st_rdev as u32);
     w.u32(4096);
     w.u32(0);
@@ -430,6 +438,13 @@ impl FsShare {
         self.ops.fetch_add(1, Ordering::Relaxed);
         let opcode = u32_at(hdr, 4);
         let nodeid = u64_at(hdr, 16);
+        let (uid, gid) = (u32_at(hdr, 24), u32_at(hdr, 28));
+        if uid != 0 && uid != u32::MAX {
+            let v = (gid as u64) << 32 | uid as u64;
+            if OWNER.load(Ordering::Relaxed) != v {
+                OWNER.store(v, Ordering::Relaxed);
+            }
+        }
         self.op_counts[(opcode as usize).min(63)].fetch_add(1, Ordering::Relaxed);
         let r: Result<Reply, i32> = (|| match opcode {
             INIT => {

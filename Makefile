@@ -23,8 +23,8 @@ rootfs: agent
 
 guest: kernel rootfs
 
-bench:
-	bench/run.sh
+bench:  ## make bench [ENGINE=cove|orbstack|colima]
+	bench/run.sh $(or $(ENGINE),cove)
 
 clean:
 	cargo clean

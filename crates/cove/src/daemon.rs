@@ -272,6 +272,19 @@ pub fn vm_ledger() -> Value {
     })
 }
 
+/// phys_footprint and the part of it macOS holds compressed.
+fn footprint_and_compressed() -> (u64, u64) {
+    unsafe extern "C" {
+        fn mach_task_self() -> u32;
+        fn task_info(task: u32, flavor: u32, info: *mut u8, count: *mut u32) -> i32;
+    }
+    let mut d = [0u8; 512];
+    let mut count: u32 = 128;
+    unsafe { task_info(mach_task_self(), 22, d.as_mut_ptr(), &mut count) };
+    let f = |o: usize| u64::from_ne_bytes(d[o..o + 8].try_into().unwrap());
+    (f(144), f(120))
+}
+
 /// Process-wide resource usage for `cove status`.
 pub fn self_usage() -> (u64, f64) {
     #[repr(C)]
@@ -489,17 +502,24 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         // COVE_TRIM_SECS: test knob (e.g. 1 = stress the trim path)
         let every: u64 = std::env::var("COVE_TRIM_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
         let threshold: u64 = if every < 30 { 0 } else { 96 << 20 };
-        std::thread::Builder::new().name("trim".into()).spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(every));
-            let before = self_usage().0;
-            if before < m.resident_bytes() + threshold {
-                continue;
+        std::thread::Builder::new().name("trim".into()).spawn(move || {
+            let mut wait = every;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                let (before, compressed) = footprint_and_compressed();
+                // pages macOS compressed are charged but not resident: not ours to trim
+                if before < m.resident_bytes() + compressed + threshold {
+                    wait = every;
+                    continue;
+                }
+                let t = Instant::now();
+                let ok = trimmer.trim();
+                let after = footprint_and_compressed().0;
+                stats.trims.fetch_add(1, Ordering::Relaxed);
+                log::debug!("trim ok={ok} {} -> {} MiB in {:?}", before >> 20, after >> 20, t.elapsed());
+                // nothing recovered: back off (up to 10 min) instead of retrying
+                wait = if before.saturating_sub(after) < (16 << 20) && threshold > 0 { (wait * 2).min(600) } else { every };
             }
-            let t = Instant::now();
-            let ok = trimmer.trim();
-            let after = self_usage().0;
-            stats.trims.fetch_add(1, Ordering::Relaxed);
-            log::debug!("trim ok={ok} {} -> {} MiB in {:?}", before >> 20, after >> 20, t.elapsed());
         })?;
     }
     if std::env::var_os("COVE_TRACE_MEM").is_some() {
