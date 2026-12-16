@@ -38,6 +38,7 @@ struct EngineStatus: Sendable, Equatable {
     var guestResident: Int64
     var guestRAM: Int64
     var ports: [String]
+    var fastDisk = false
 
     init(json: [String: Any]) {
         func i(_ k: String) -> Int64 { (json[k] as? NSNumber)?.int64Value ?? 0 }
@@ -51,6 +52,7 @@ struct EngineStatus: Sendable, Equatable {
         guestResident = i("guest_resident_bytes")
         guestRAM = i("guest_ram_bytes")
         ports = json["ports"] as? [String] ?? []
+        fastDisk = json["fast_disk"] as? Bool ?? false
     }
 
     init(ready: Bool, bootMs: Int, uptime: Int, pid: Int, footprint: Int64, cpuSeconds: Double, returned: Int64, guestResident: Int64, guestRAM: Int64, ports: [String]) {

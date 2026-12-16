@@ -115,6 +115,7 @@ final class AppModel: ObservableObject {
             let d = UserDefaults.standard
             if d.integer(forKey: "memoryMiB") > 0 { args += ["--memory", String(d.integer(forKey: "memoryMiB"))] }
             if d.integer(forKey: "cpus") > 0 { args += ["--cpus", String(d.integer(forKey: "cpus"))] }
+            if d.bool(forKey: "fastDisk") { args.append("--fast-disk") }
             let r = await EngineControl.run(args)
             let st = await EngineControl.send("status", timeout: 2).map(EngineStatus.init)
             if r.ok, st?.ready == true {
