@@ -43,7 +43,7 @@ enum Snapshotter {
         shoot("menubar", size: NSSize(width: 300, height: 380), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
     static func shoot(_ name: String, size: NSSize, _ view: some View, model: AppModel, dir: URL, dark: Bool, settle: Double = 0.9) {
-        let host = NSHostingView(rootView: view.environmentObject(model))
+        let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor))
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.backgroundColor = .windowBackgroundColor

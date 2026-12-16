@@ -3,6 +3,7 @@ import SwiftUI
 /// The menu bar panel: engine state, running containers, quick actions.
 struct MenuBarView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var monitor: EngineMonitor
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -19,7 +20,7 @@ struct MenuBarView: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
-            if model.engine == .running, let s = model.status {
+            if model.engine == .running, let s = monitor.status {
                 HStack(spacing: 14) {
                     MiniStat(label: "Memory", value: Fmt.mib(s.footprint))
                     MiniStat(label: "Containers", value: "\(model.runningCount)/\(model.containers.count)")

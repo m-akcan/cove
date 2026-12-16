@@ -6,6 +6,11 @@ enum EngineState: Equatable {
     case stopped, starting, running, stopping
 }
 
+@MainActor
+final class EngineMonitor: ObservableObject {
+    @Published var status: EngineStatus?
+}
+
 enum DetailTab: String, CaseIterable { case logs = "Logs", stats = "Stats", info = "Info" }
 
 enum Pane: String, CaseIterable, Identifiable {
@@ -31,11 +36,19 @@ enum Pane: String, CaseIterable, Identifiable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var engine: EngineState = .stopped
-    @Published var status: EngineStatus?
+    /// Engine numbers live in their own object: they change every poll, and
+    /// publishing them from here would re-render the whole window each time.
+    let monitor = EngineMonitor()
+    var status: EngineStatus? {
+        get { monitor.status }
+        set { if monitor.status != newValue { monitor.status = newValue } }
+    }
     @Published var containers: [Container] = []
     @Published var images: [ImageSummary] = []
     @Published var volumes: [Volume] = []
-    @Published var section: Pane = .containers
+    @Published var section: Pane = .containers {
+        didSet { if oldValue != section { updatePolling() } }
+    }
     @Published var selectedContainer: String?
     @Published var detailTab: DetailTab = .logs
     @Published var search = ""
@@ -132,16 +145,19 @@ final class AppModel: ObservableObject {
     func setMenuVisible(_ v: Bool) { menuVisible = v; updatePolling() }
     func setAppActive(_ v: Bool) { appActive = v; updatePolling() }
 
-    /// Engine numbers refresh every 2 s only while someone can see them.
+    /// Engine numbers refresh only while someone can see them: every 2 s on
+    /// the Engine page or in the menu, every 5 s for the sidebar card.
     private func updatePolling() {
         guard !fixtures else { return }
         let want = (windowVisible && appActive) || menuVisible
-        if want, pollTimer == nil {
+        let interval: TimeInterval = (menuVisible || (section == .engine && appActive)) ? 2 : 5
+        if want, pollTimer?.timeInterval != interval {
+            pollTimer?.invalidate()
             probe()
-            let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.probe() }
             }
-            t.tolerance = 0.5
+            t.tolerance = interval / 4
             RunLoop.main.add(t, forMode: .common)
             pollTimer = t
         } else if !want {

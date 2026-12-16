@@ -53,9 +53,24 @@ struct Shared {
     tcp_conns: AtomicU64,
     trims: AtomicU64,
     ports_kq: Arc<Kqueue>,
+    resident: Mutex<Option<(Instant, u64)>>,
 }
 
 impl Shared {
+    /// Guest RAM resident on the Mac. mincore over all guest RAM costs tens
+    /// of ms, and the GUI asks every 2 s while visible, so reuse a recent value.
+    fn guest_resident(&self) -> u64 {
+        let mut c = self.resident.lock().unwrap();
+        if let Some((at, v)) = *c {
+            if at.elapsed() < Duration::from_secs(10) {
+                return v;
+            }
+        }
+        let v = self.mem.lock().unwrap().as_ref().map(|m| m.resident_bytes()).unwrap_or(0);
+        *c = Some((Instant::now(), v));
+        v
+    }
+
     fn send(&self, v: Value) -> bool {
         let mut g = self.control.lock().unwrap();
         if let Some(s) = g.as_mut() {
@@ -341,7 +356,7 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                             "footprint_bytes": fp,
                             "cpu_seconds": cpu,
                             "returned_bytes": shared.balloon.reported_bytes.load(Ordering::Relaxed),
-                            "guest_resident_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.resident_bytes()).unwrap_or(0),
+                            "guest_resident_bytes": shared.guest_resident(),
                             "ports": st.ports.iter().map(|p| format!("{}:{}/{}", p.0, p.1, p.2)).collect::<Vec<_>>(),
                             "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
                             "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
@@ -423,6 +438,7 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
             kq.add_user(1)?;
             kq
         },
+        resident: Mutex::new(None),
     });
 
     let console: Box<dyn Write + Send> = if foreground {

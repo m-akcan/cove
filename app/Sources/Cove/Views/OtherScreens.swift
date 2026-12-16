@@ -98,6 +98,7 @@ struct VolumesScreen: View {
 
 struct EngineScreen: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var monitor: EngineMonitor
     @AppStorage("memoryMiB") private var memoryMiB = 0
     @AppStorage("cpus") private var cpus = 0
 
@@ -107,7 +108,7 @@ struct EngineScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let s = model.status, model.engine == .running {
+                if let s = monitor.status, model.engine == .running {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Memory on your Mac").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {

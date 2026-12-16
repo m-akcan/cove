@@ -73,6 +73,7 @@ struct Sidebar: View {
 /// Engine status + start/stop, pinned to the bottom of the sidebar.
 struct EngineCard: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var monitor: EngineMonitor
 
     var body: some View {
         HStack(spacing: 10) {
@@ -114,7 +115,7 @@ struct EngineCard: View {
         }
     }
     private var subtitle: String {
-        guard model.engine == .running, let s = model.status else { return "Docker engine" }
+        guard model.engine == .running, let s = monitor.status else { return "Docker engine" }
         return "\(Fmt.mib(s.footprint)) in use"
     }
 }

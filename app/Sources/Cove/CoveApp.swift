@@ -7,6 +7,7 @@ struct CoveApp: App {
         Window("Cove", id: "main") {
             RootView()
                 .environmentObject(model)
+                .environmentObject(model.monitor)
                 .frame(minWidth: 900, minHeight: 540)
         }
         .defaultSize(width: 1120, height: 700)
@@ -25,7 +26,7 @@ struct CoveApp: App {
         }
 
         MenuBarExtra {
-            MenuBarView().environmentObject(model)
+            MenuBarView().environmentObject(model).environmentObject(model.monitor)
         } label: {
             Image(systemName: model.engine == .running ? "water.waves" : "water.waves.slash")
         }

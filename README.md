@@ -14,6 +14,33 @@ target/release/cove context        # creates the `cove` docker context (doesn't 
 docker --context cove run --rm hello-world
 ```
 
+## The app
+
+```bash
+make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode needed)
+open dist/Cove.app
+```
+
+A native SwiftUI window shows containers grouped by compose project, with
+live logs, stats and info. It also lists images and volumes, and an engine
+page has memory numbers and resource limits. A menu bar item shows engine
+state and running containers. The app talks only to Cove's own socket and
+never changes your docker context. Quitting the app leaves the engine
+running.
+
+Idle cost, measured on an M-series Mac with the engine at 2 GB and two
+compose containers running:
+
+| | app CPU / min | engine CPU / min | app memory |
+|---|---|---|---|
+| no app | — | 0.39–0.54 s | — |
+| window in front | 0.42 s | 0.71 s | 41–52 MB |
+| app in background | 0.00 s | 0.54 s (baseline) | |
+
+The container list follows the Docker events stream, with no timers.
+Engine numbers are polled only while a window or the menu is visible.
+Logs and stats stream only for the open tab.
+
 ## Numbers
 
 These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
@@ -110,7 +137,9 @@ macOS                                         Linux guest (7.3.9, built-in only)
   about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
 * Requires macOS 15+ for the in-kernel GIC.
-* No GUI yet (phase 3), and no native AI-agent sandboxes yet (phase 4).
+* The app has no in-app terminal yet (Shell opens Terminal.app), no image
+  pull/build UI, no local domains or HTTPS, and no native AI-agent sandboxes
+  yet (phase 4).
 * Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
   connection can delay others.
 
