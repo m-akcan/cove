@@ -68,19 +68,22 @@ struct ProjectHeader: View {
             Text(project).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
             Text("\(running)/\(items.count)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
             Spacer()
-            Button {
-                let ids = items.map(\.id)
-                let stop = running > 0
-                model.perform("project:\(project)") { d in
-                    for id in ids {
-                        if stop { try await d.stop(id) } else { try await d.start(id) }
+            // kubelet restarts pod containers, so only compose groups get this
+            if !items.contains(where: { $0.kubeNamespace != nil }) {
+                Button {
+                    let ids = items.map(\.id)
+                    let stop = running > 0
+                    model.perform("project:\(project)") { d in
+                        for id in ids {
+                            if stop { try await d.stop(id) } else { try await d.start(id) }
+                        }
                     }
+                } label: {
+                    Image(systemName: running > 0 ? "stop.fill" : "play.fill").font(.system(size: 9, weight: .bold))
                 }
-            } label: {
-                Image(systemName: running > 0 ? "stop.fill" : "play.fill").font(.system(size: 9, weight: .bold))
+                .buttonStyle(.borderless)
+                .help(running > 0 ? "Stop all in \(project)" : "Start all in \(project)")
             }
-            .buttonStyle(.borderless)
-            .help(running > 0 ? "Stop all in \(project)" : "Start all in \(project)")
         }
         .padding(.vertical, 2)
     }

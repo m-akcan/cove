@@ -65,6 +65,41 @@ claude mcp add cove -- "$PWD/target/release/cove" mcp      # Claude Code
 
 Other MCP clients take the same command: `cove mcp`.
 
+## Kubernetes
+
+```bash
+cove k8s on        # first time: downloads k3s (74 MB) and checks its sha256
+kubectl --context cove get pods -A
+cove k8s off       # stops it and removes its containers; the cluster is kept
+```
+
+`cove k8s on` runs a one-node [k3s](https://k3s.io) cluster on Cove's own
+Docker engine, so pods can use images you built with `docker build`, with no
+registry (use `imagePullPolicy: IfNotPresent` or `Never`). The API server is on
+`127.0.0.1:6443`. LoadBalancer services are published on the Mac like
+`docker run -p` ports: on localhost and on your Mac's other network
+interfaces. The engine page in the app has the same switch.
+
+* It stays on across engine restarts until you turn it off.
+* The cluster's kubeconfig is `~/.cove/kubeconfig`. Cove also adds a `cove`
+  context to `~/.kube/config` (with `kubectl`; the old file is kept as
+  `~/.kube/config.before-cove`). Your current context changes only if you had
+  none. If you set `KUBECONFIG`, add `~/.cove/kubeconfig` to it.
+* The kubelet never deletes Docker images: its image garbage collection and
+  disk-pressure eviction are off, since the images are yours too.
+* Pod containers show up in `docker ps` and in the app, grouped by namespace.
+* It costs real resources while on, so it's off by default and costs
+  nothing when off. Measured at 2 GB with two small app pods on a busy Mac
+  (load average 2–5):
+  * Memory on the Mac (Activity Monitor): 1165 MiB with Kubernetes on,
+    315 MiB with it off, so about 850 MiB more. One measurement each.
+  * Engine CPU: 11.7–13.7 s per minute in five measurements (about a fifth of
+    one core), against 0.6 s with Kubernetes off (one measurement).
+  * Inside the VM, k3s, dockerd and containerd each take about a third of
+    that CPU; dockerd and containerd answer the kubelet's once-a-second
+    container checks. Turning off k3s's network-policy, Helm and cloud
+    controllers, or limiting it to 2 Go threads, didn't measurably help.
+
 ## Numbers
 
 These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
@@ -169,8 +204,10 @@ macOS                                         Linux guest (7.3.9, built-in only)
   about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
 * Requires macOS 15+ for the in-kernel GIC.
-* The app has no image pull/build UI, no local domains or HTTPS, and no
-  Kubernetes yet.
+* The app has no image pull/build UI and no local domains or HTTPS.
+* Kubernetes: pod and service IPs aren't reachable from the Mac (use
+  LoadBalancer services or `kubectl port-forward`). Port 6443 on the Mac
+  must be free; what happens when another cluster holds it is untested.
 * Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
   connection can delay others.
 

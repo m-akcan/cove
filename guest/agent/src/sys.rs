@@ -4,7 +4,9 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::process::Command;
+use std::collections::BTreeSet;
+use std::process::{Child, Command};
+use std::sync::Mutex;
 
 pub const HOST_CID: u32 = 2;
 
@@ -43,8 +45,39 @@ pub fn log(msg: &str) {
     let _ = writeln!(io::stderr(), "cove-agent: {msg}");
 }
 
+/// Children some thread waits for itself. PID 1's reaper leaves these alone;
+/// otherwise its waitpid(-1) could collect them first and the owner's wait
+/// would fail (and lose the exit status).
+static OWNED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+pub fn is_owned(pid: i32) -> bool {
+    OWNED.lock().unwrap().contains(&pid)
+}
+
+/// Spawn `cmd` and hand the child to `f`, which must wait for it.
+pub fn owned<T>(cmd: &mut Command, f: impl FnOnce(Child) -> io::Result<T>) -> io::Result<T> {
+    let child = {
+        // registered before the reaper can see it exit
+        let mut g = OWNED.lock().unwrap();
+        let c = cmd.spawn()?;
+        g.insert(c.id() as i32);
+        c
+    };
+    let pid = child.id() as i32;
+    let r = f(child);
+    OWNED.lock().unwrap().remove(&pid);
+    r
+}
+
+/// Run a command and return its stdout (None if it could not start).
+pub fn output(cmd: &str, args: &[&str]) -> Option<String> {
+    let mut c = Command::new(cmd);
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    owned(&mut c, |ch| ch.wait_with_output()).ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 pub fn run(cmd: &str, args: &[&str]) -> bool {
-    match Command::new(cmd).args(args).status() {
+    match owned(Command::new(cmd).args(args), |mut c| c.wait()) {
         Ok(s) if s.success() => true,
         Ok(s) => {
             log(&format!("{cmd} {args:?} exited with {s}"));

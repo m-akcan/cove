@@ -200,6 +200,8 @@ struct EngineScreen: View {
                     .font(.system(size: 13))
                 }
 
+                KubernetesSection()
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Use from the terminal").font(.headline)
                     CommandSnippet("export DOCKER_HOST=unix://\(CovePaths.dockerSocket.path)")
@@ -253,6 +255,43 @@ struct Metric: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct KubernetesSection: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var monitor: EngineMonitor
+
+    var body: some View {
+        let s = monitor.status
+        let state = s?.k8s ?? "off"
+        let running = model.engine == .running
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Kubernetes").font(.headline)
+                Toggle("", isOn: Binding(get: { s?.k8sWanted ?? false }, set: { model.setKubernetes($0) }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(!running || state == "downloading" || state == "stopping")
+                if running { stateLabel(state, error: s?.k8sError) }
+            }
+            Text("A one-node k3s cluster on Cove's Docker engine. Pods can use images you build with docker, no registry needed, and LoadBalancer services answer on localhost. While on it uses about 850 MB more memory on your Mac and a fifth of a CPU core; turning it off removes its containers and keeps the cluster for next time.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if state == "running" {
+                CommandSnippet("kubectl --context cove get pods -A")
+            }
+        }
+    }
+
+    @ViewBuilder private func stateLabel(_ state: String, error: String?) -> some View {
+        switch state {
+        case "downloading": Label("Downloading k3s (74 MB, once)…", systemImage: "arrow.down.circle").foregroundStyle(.secondary)
+        case "starting": Label("Starting…", systemImage: "hourglass").foregroundStyle(.secondary)
+        case "running": Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case "stopping": Label("Stopping…", systemImage: "hourglass").foregroundStyle(.secondary)
+        case "error": Label(error ?? "Failed to start", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        default: EmptyView()
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 
 mod daemon;
 mod dns;
+mod k8s;
 mod logger;
 mod mcp;
 mod paths;
@@ -27,6 +28,7 @@ USAGE:
     cove env                                            print DOCKER_HOST for this shell
     cove exec <cmd>                                     run a shell command inside the VM
     cove mcp                                            MCP server on stdio, for AI agents
+    cove k8s on|off|status                              Kubernetes (k3s) on Cove's Docker engine
 
 Then:  docker --context cove run --rm hello-world
 ";
@@ -178,7 +180,80 @@ fn status() {
             if s["fast_disk"].as_bool() == Some(true) {
                 println!("disk sync:    fast (--fast-disk): a sudden power cut can damage Docker's disk");
             }
+            let k = s["k8s"].as_str().unwrap_or("off");
+            if k != "off" || s["k8s_wanted"].as_bool() == Some(true) {
+                let err = s["k8s_error"].as_str().map(|e| format!(": {e}")).unwrap_or_default();
+                println!("kubernetes:   {k}{err}");
+            }
         }
+    }
+}
+
+fn kubernetes(args: &[String]) {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    if !matches!(sub, "on" | "off" | "status") {
+        eprintln!("usage: cove k8s on|off|status");
+        std::process::exit(2);
+    }
+    if ctl("status").is_none() {
+        eprintln!("cove is not running (start it with `cove start`)");
+        std::process::exit(1);
+    }
+    if sub != "status" {
+        ctl(&format!("k8s {sub}"));
+    }
+    let want = match sub {
+        "on" => "running",
+        "off" => "off",
+        _ => "",
+    };
+    let t = Instant::now();
+    let mut last = String::new();
+    while let Some(s) = ctl("status") {
+        let state = s["k8s"].as_str().unwrap_or("off").to_string();
+        if state != last {
+            match state.as_str() {
+                "downloading" => println!("downloading k3s {} (about 74 MB, once)…", k8s::VERSION),
+                "starting" => println!("starting Kubernetes…"),
+                "stopping" => println!("stopping Kubernetes and removing its containers…"),
+                "error" => {
+                    println!("error: {}", s["k8s_error"].as_str().unwrap_or("unknown"));
+                    std::process::exit(1);
+                }
+                _ => {}
+            }
+            last = state.clone();
+        }
+        if want.is_empty() || state == want {
+            match state.as_str() {
+                "running" => {
+                    if !want.is_empty() {
+                        println!("Kubernetes is running ({:.1}s).", t.elapsed().as_secs_f64());
+                    } else {
+                        println!("kubernetes: running");
+                    }
+                    // the kubeconfig is written right after the node is ready
+                    for _ in 0..40 {
+                        if let Some(note) = ctl("status").and_then(|s| s["k8s_note"].as_str().map(String::from)) {
+                            println!("{note}");
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    println!("try:  kubectl --context cove get pods -A");
+                    println!("pods can use images from `docker build` directly (imagePullPolicy: IfNotPresent or Never);");
+                    println!("LoadBalancer services are reachable on localhost.");
+                }
+                "off" => println!("kubernetes: off"),
+                other => println!("kubernetes: {other}"),
+            }
+            return;
+        }
+        if t.elapsed() > Duration::from_secs(600) {
+            println!("timed out; see `cove status` and {}", paths::log_dir().join("cove.log").display());
+            std::process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -236,6 +311,7 @@ fn main() {
         "start" => start(rest),
         "stop" => stop(),
         "status" => status(),
+        "k8s" | "kubernetes" => kubernetes(rest),
         "daemon" | "run" => {
             let o = parse_opts(rest);
             if let Err(e) = daemon::run(o, cmd == "run") {

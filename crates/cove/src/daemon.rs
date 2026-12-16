@@ -19,7 +19,7 @@ use vmm::virtio::rng::Rng;
 use vmm::virtio::vsock::{Vsock, VsockBackend, VsockHandle};
 use vmm::{Vm, VmConfig};
 
-use crate::{dns, paths};
+use crate::{dns, k8s, paths};
 
 const GUEST_CID: u64 = 3;
 const PORT_CONTROL: u32 = 1;
@@ -42,6 +42,10 @@ struct Status {
     boot_ms: u64,
     ports: BTreeSet<(String, u16, String)>,
     guest_stats: Option<Value>,
+    /// off | downloading | starting | running | stopping | error
+    k8s: String,
+    k8s_error: Option<String>,
+    k8s_note: Option<String>,
 }
 
 struct Shared {
@@ -151,6 +155,28 @@ fn control_loop(shared: Arc<Shared>, s: UnixStream) {
                     st.boot_ms,
                     shared.started.elapsed().as_millis()
                 );
+                drop(st);
+                if k8s::wanted() {
+                    k8s_on(shared.clone());
+                }
+            }
+            Some("k8s") => {
+                let state = msg["state"].as_str().unwrap_or("error").to_string();
+                log::info!("kubernetes: {state}{}", msg["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default());
+                {
+                    let mut st = shared.status.lock().unwrap();
+                    st.k8s_error = msg["error"].as_str().map(str::to_owned);
+                    st.k8s = state.clone();
+                }
+                if state == "running" {
+                    let yaml = msg["kubeconfig"].as_str().unwrap_or_default().to_string();
+                    let shared = shared.clone();
+                    std::thread::spawn(move || {
+                        let note = k8s::install_kubeconfig(&yaml).unwrap_or_else(|e| format!("kubeconfig: {e}"));
+                        log::info!("kubernetes: {note}");
+                        shared.status.lock().unwrap().k8s_note = Some(note);
+                    });
+                }
             }
             Some("ports") => {
                 let mut set = BTreeSet::new();
@@ -172,6 +198,34 @@ fn control_loop(shared: Arc<Shared>, s: UnixStream) {
         }
     }
     *shared.control.lock().unwrap() = None;
+}
+
+/// Fetch k3s if needed, then have the guest start it.
+fn k8s_on(shared: Arc<Shared>) {
+    std::thread::spawn(move || {
+        {
+            let mut st = shared.status.lock().unwrap();
+            if matches!(st.k8s.as_str(), "starting" | "running" | "downloading") {
+                return;
+            }
+            st.k8s = "downloading".into();
+            st.k8s_error = None;
+        }
+        match k8s::binary() {
+            Ok(_) if !k8s::wanted() => shared.status.lock().unwrap().k8s = "off".into(),
+            Ok(bin) => {
+                if !shared.send(json!({"t": "k8s", "on": true, "bin": bin.to_string_lossy()})) {
+                    shared.status.lock().unwrap().k8s = "off".into();
+                }
+            }
+            Err(e) => {
+                log::warn!("kubernetes: {e}");
+                let mut st = shared.status.lock().unwrap();
+                st.k8s = "error".into();
+                st.k8s_error = Some(e);
+            }
+        }
+    });
 }
 
 /// Keeps host listeners in sync with the guest's published ports.
@@ -375,6 +429,11 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                             "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
                             "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
                             "fast_disk": shared.fast_disk,
+                            "k8s": if st.k8s.is_empty() { "off" } else { st.k8s.as_str() },
+                            "k8s_error": st.k8s_error,
+                            "k8s_note": st.k8s_note,
+                            "k8s_wanted": k8s::wanted(),
+                            "kubeconfig": k8s::kubeconfig_path(),
                         })
                     }
                     "stats" => {
@@ -384,6 +443,17 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                         rx.recv_timeout(Duration::from_secs(3)).unwrap_or(json!({"error": "timeout"}))
                     }
                     "reclaim" => json!({"ok": shared.send(json!({"t": "reclaim"}))}),
+                    "k8s on" => {
+                        k8s::set_wanted(true);
+                        if shared.status.lock().unwrap().ready {
+                            k8s_on(shared.clone());
+                        }
+                        json!({"ok": true})
+                    }
+                    "k8s off" => {
+                        k8s::set_wanted(false);
+                        json!({"ok": shared.send(json!({"t": "k8s", "on": false}))})
+                    }
                     "stop" => {
                         stop.store(true, Ordering::SeqCst);
                         json!({"ok": shared.send(json!({"t": "shutdown"}))})

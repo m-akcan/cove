@@ -6,6 +6,7 @@
 //! forwards over vsock, and gives idle memory back to the host.
 
 mod docker;
+mod k8s;
 mod net;
 mod sys;
 
@@ -24,6 +25,29 @@ const MS_NODEV: libc::c_ulong = libc::MS_NODEV;
 const MS_NOEXEC: libc::c_ulong = libc::MS_NOEXEC;
 
 type Control = Arc<Mutex<Option<File>>>;
+
+static CTRL: std::sync::OnceLock<Control> = std::sync::OnceLock::new();
+/// Docker's published ports (Kubernetes' are in k8s::PORTS)
+static DOCKER_PORTS: Mutex<std::collections::BTreeSet<docker::Port>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Send a message to the host from anywhere in the agent.
+pub fn report(msg: serde_json::Value) {
+    if let Some(c) = CTRL.get() {
+        send(c, &msg);
+    }
+}
+
+/// Tell the host every port to forward: Docker's plus Kubernetes'.
+pub fn publish_ports() {
+    let mut all = DOCKER_PORTS.lock().unwrap().clone();
+    all.extend(k8s::PORTS.lock().unwrap().iter().cloned());
+    let list: Vec<_> = all.iter().map(|(ip, p, ty)| serde_json::json!([ip, p, ty])).collect();
+    report(serde_json::json!({"t": "ports", "ports": list}));
+}
+
+pub fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::SeqCst)
+}
 
 fn send(ctrl: &Control, msg: &serde_json::Value) {
     let mut g = ctrl.lock().unwrap();
@@ -185,6 +209,14 @@ fn control_loop(ctrl: Control, time_tx: mpsc::Sender<()>, shutdown_tx: mpsc::Sen
                 Some("shutdown") => {
                     let _ = shutdown_tx.send(());
                 }
+                Some("k8s") => {
+                    if msg["on"].as_bool() == Some(true) {
+                        let bin = msg["bin"].as_str().unwrap_or_default().to_string();
+                        std::thread::spawn(move || k8s::on(bin));
+                    } else {
+                        std::thread::spawn(k8s::off);
+                    }
+                }
                 Some("reclaim") => {
                     std::thread::spawn(|| reclaim(true));
                 }
@@ -257,13 +289,13 @@ fn exec_listener() {
             use std::os::fd::AsRawFd;
             let out = c.try_clone().unwrap();
             let err = c.try_clone().unwrap();
-            let status = std::process::Command::new("/bin/sh")
-                .args(["-c", &cmd])
+            let mut sh = std::process::Command::new("/bin/sh");
+            sh.args(["-c", &cmd])
                 .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
                 .stdin(std::process::Stdio::null())
                 .stdout(out)
-                .stderr(err)
-                .status();
+                .stderr(err);
+            let status = sys::owned(&mut sh, |mut c| c.wait());
             let code = status.ok().and_then(|s| s.code()).unwrap_or(127);
             let _ = writeln!(c, "\u{1}exit:{code}");
             unsafe { libc::shutdown(c.as_raw_fd(), libc::SHUT_WR) };
@@ -277,6 +309,7 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 fn shutdown() -> ! {
     log("shutting down");
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    k8s::shutdown();
     let pid = DOCKERD_PID.load(Ordering::SeqCst);
     if pid > 0 {
         unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -342,6 +375,7 @@ fn main() {
     }
 
     let ctrl: Control = Arc::new(Mutex::new(None));
+    let _ = CTRL.set(ctrl.clone());
     let (time_tx, time_rx) = mpsc::channel();
     let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
     {
@@ -371,8 +405,8 @@ fn main() {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || docker::watch_ports(tx));
             for ports in rx {
-                let list: Vec<_> = ports.iter().map(|(ip, p, ty)| serde_json::json!([ip, p, ty])).collect();
-                send(&ctrl, &serde_json::json!({"t": "ports", "ports": list}));
+                *DOCKER_PORTS.lock().unwrap() = ports;
+                publish_ports();
             }
         });
     }
@@ -394,13 +428,27 @@ fn main() {
         shutdown();
     });
 
-    // PID 1 duty: reap every child (blocking, zero idle wakeups); restart dockerd.
+    // PID 1 duty: reap every child nobody else waits for (blocking, zero
+    // idle wakeups); restart dockerd and k3s.
     let mut restarts = 0u32;
     loop {
-        let mut status = 0;
-        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
-        if pid < 0 {
+        // peek first: a child some thread waits for itself is left to it
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        if unsafe { libc::waitid(libc::P_ALL, 0, &mut info, libc::WEXITED | libc::WNOWAIT) } < 0 {
             std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        let peeked = unsafe { info.si_pid() };
+        if sys::is_owned(peeked) {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let mut status = 0;
+        let pid = unsafe { libc::waitpid(peeked, &mut status, 0) };
+        if pid < 0 {
+            continue;
+        }
+        if k8s::reaped(pid, status) {
             continue;
         }
         if pid == DOCKERD_PID.load(Ordering::SeqCst) && !SHUTTING_DOWN.load(Ordering::SeqCst) {
