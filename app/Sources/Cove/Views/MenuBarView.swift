@@ -47,6 +47,7 @@ struct MenuBarView: View {
             Divider()
             VStack(spacing: 0) {
                 MenuButton(title: "Open Cove", symbol: "macwindow") {
+                    QuietLaunch.reveal()  // back in the Dock after a quiet start
                     openWindow(id: "main")
                     NSApp.activate()
                 }

@@ -16,6 +16,7 @@ if let i = args.firstIndex(of: "--icon"), i + 1 < args.count {
         }
     }
 } else {
+    Prefs.registerDefaults()
     CoveApp.main()
 }
 

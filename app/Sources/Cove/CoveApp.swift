@@ -1,6 +1,9 @@
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { QuietLaunch.begin() }
+    }
     /// Closing the window keeps Cove in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     /// Docker would leave open terminal shells running in their containers.
@@ -9,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct CoveApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = AppModel()
+    @StateObject private var model = AppModel(autoStart: true)
 
     var body: some Scene {
         Window("Cove", id: "main") {

@@ -146,7 +146,10 @@ A native SwiftUI app (`make app`):
 * images and volumes;
 * an engine page with the memory Activity Monitor shows, memory handed back
   to macOS, and the resource limits;
-* a menu bar item with the engine state and running containers.
+* a menu bar item with the engine state and running containers;
+* start-up settings on the engine page: the engine starts when the app opens
+  (on by default), and with **Open at login** on, Cove opens at login in the
+  menu bar only, so containers with a restart policy come back after a reboot.
 
 It follows Docker's event stream instead of polling, streams logs and stats
 only for the open tab, and polls engine numbers only while a window or the

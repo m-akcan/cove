@@ -200,6 +200,8 @@ struct EngineScreen: View {
                     .font(.system(size: 13))
                 }
 
+                StartupSection()
+
                 KubernetesSection()
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -255,6 +257,66 @@ struct Metric: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct StartupSection: View {
+    @EnvironmentObject var model: AppModel
+    @AppStorage(Prefs.startEngineOnLaunch) private var startOnLaunch = true
+    @ViewState private var login = LoginItem.status
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Startup").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                GridRow(alignment: .top) {
+                    Text("Start engine when Cove opens")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("", isOn: $startOnLaunch)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        Text("Uses the resources above. Containers with a restart policy come back with the engine.")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+                GridRow(alignment: .top) {
+                    Text("Open at login")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("", isOn: Binding(get: { login == .enabled || login == .requiresApproval }, set: setLogin))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .disabled(!LoginItem.isAppBundle)
+                        loginHint
+                    }
+                }
+            }
+            .font(.system(size: 13))
+        }
+        .onAppear { login = LoginItem.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login = LoginItem.status  // may have changed in System Settings
+        }
+    }
+
+    @ViewBuilder private var loginHint: some View {
+        if !LoginItem.isAppBundle {
+            Text("Available when Cove runs as Cove.app.").font(.caption).foregroundStyle(.tertiary)
+        } else if login == .requiresApproval {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Needs your OK: allow Cove in System Settings → General → Login Items.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                Button("Open Login Items") { LoginItem.openSystemSettings() }.controlSize(.small)
+            }
+        } else {
+            Text("Opens in the menu bar only, without a window.").font(.caption).foregroundStyle(.tertiary)
+        }
+    }
+
+    private func setLogin(_ on: Bool) {
+        do {
+            try LoginItem.set(on)
+        } catch {
+            model.error = "Couldn't \(on ? "add Cove to" : "remove Cove from") Login Items: \(error.localizedDescription)"
+        }
+        login = LoginItem.status
     }
 }
 

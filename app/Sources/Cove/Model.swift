@@ -2,6 +2,16 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// UserDefaults keys the app reads outside SwiftUI views.
+enum Prefs {
+    /// Start the engine when the app opens (on by default).
+    static let startEngineOnLaunch = "startEngineOnLaunch"
+
+    static func registerDefaults() {
+        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true])
+    }
+}
+
 enum EngineState: Equatable {
     case stopped, starting, running, stopping
 }
@@ -62,9 +72,13 @@ final class AppModel: ObservableObject {
     private var refreshScheduled = false
     private let fixtures: Bool
     var isFixture: Bool { fixtures }
+    /// Set until the first probe answers: then, if nothing is running and
+    /// the preference is on, start the engine (once per launch).
+    private var autoStartPending: Bool
 
-    init(fixtures: Bool = false) {
+    init(fixtures: Bool = false, autoStart: Bool = false) {
         self.fixtures = fixtures
+        self.autoStartPending = autoStart && !fixtures
         guard !fixtures else { return }
         watcher = RunDirWatcher { [weak self] in self?.probe() }
         watchVisibility()
@@ -83,6 +97,15 @@ final class AppModel: ObservableObject {
             let st = await EngineControl.send("status", timeout: 2).map(EngineStatus.init)
             let up = st?.ready == true
             if let st { status = st }
+            if autoStartPending {
+                autoStartPending = false
+                // Nothing answers on cove.sock: no engine, not even one still
+                // booting. An engine started elsewhere is left alone.
+                if st == nil, engine == .stopped, UserDefaults.standard.bool(forKey: Prefs.startEngineOnLaunch) {
+                    startEngine()
+                    return
+                }
+            }
             // Engine started elsewhere (CLI) and still booting: look again soon.
             if st != nil, !up, engine == .stopped {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.probe() }
@@ -124,8 +147,17 @@ final class AppModel: ObservableObject {
                 connectEvents()
                 refreshAll()
             } else {
-                if !r.ok { error = r.output.trimmingCharacters(in: .whitespacesAndNewlines) }
+                let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !r.ok {
+                    error = out
+                } else if st == nil {
+                    // `cove start` saw a live pid but nothing answers: say so
+                    // instead of sitting at "stopped" with no reason.
+                    error = "The engine didn't start (\(out.isEmpty ? "no output" : out)). See \(CovePaths.logFile.path)."
+                }
                 engine = .stopped
+                // An engine started elsewhere and still booting: follow it.
+                if st != nil { probe() }
             }
         }
     }
@@ -156,7 +188,12 @@ final class AppModel: ObservableObject {
     /// The main window and the menu bar panel, reported by WindowReader.
     /// Visibility is read from the windows themselves (occlusion, key state)
     /// rather than onAppear/onDisappear, which a MenuBarExtra may not send.
-    weak var mainWindow: NSWindow? { didSet { updatePolling() } }
+    weak var mainWindow: NSWindow? {
+        didSet {
+            if let w = mainWindow, w !== oldValue, !fixtures { QuietLaunch.windowAppeared(w) }
+            updatePolling()
+        }
+    }
     weak var menuWindow: NSWindow? { didSet { updatePolling() } }
     private var observers: [NSObjectProtocol] = []
 

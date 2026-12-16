@@ -12,6 +12,11 @@ The `cove` command is inside the app; to put it on your PATH:
 ln -s /Applications/Cove.app/Contents/Helpers/cove /opt/homebrew/bin/cove
 ```
 
+To get your containers back after a reboot, turn on **Open at login** on the
+app's Engine page: Cove then opens in the menu bar at login and starts the
+engine (containers with a restart policy start with it). If macOS asks, allow
+Cove in System Settings → General → Login Items.
+
 You also need the `docker` command (`brew install docker`). Then:
 
 ```bash
