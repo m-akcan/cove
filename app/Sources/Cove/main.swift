@@ -68,6 +68,8 @@ enum Snapshotter {
         NSRect(origin: .zero, size: size).fill()
         NSGraphicsContext.restoreGraphicsState()
         layer.render(in: ctx)
+        // views that draw themselves (the terminal) don't show in the layer
+        // tree: paint them over their frames with AppKit's display cache
         guard let img = ctx.makeImage() else { return }
         let rep = NSBitmapImageRep(cgImage: img)
         let url = dir.appendingPathComponent("\(name)\(dark ? "-dark" : "").png")
@@ -100,9 +102,10 @@ enum Snapshotter {
         print("containers: \(model.containers.map(\.name)) images: \(model.images.count) volumes: \(model.volumes.count)")
         let size = NSSize(width: 1120, height: 700)
         model.selectedContainer = model.containers.first { $0.name == select }?.id ?? model.containers.first(where: \.isRunning)?.id
+        ContainerTerminal.autoType = "echo typed-in-cove; uname -sm; stty size\r"
         for tab in DetailTab.allCases {
             model.detailTab = tab
-            shoot("live-\(tab.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark, settle: tab == .stats ? 4 : 2)
+            shoot("live-\(tab.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark, settle: tab == .stats || tab == .terminal ? 4 : 2)
         }
         for pane in [Pane.images, .volumes, .engine] {
             model.section = pane

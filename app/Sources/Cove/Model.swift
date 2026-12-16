@@ -11,7 +11,7 @@ final class EngineMonitor: ObservableObject {
     @Published var status: EngineStatus?
 }
 
-enum DetailTab: String, CaseIterable { case logs = "Logs", stats = "Stats", info = "Info" }
+enum DetailTab: String, CaseIterable { case logs = "Logs", stats = "Stats", terminal = "Terminal", info = "Info" }
 
 enum Pane: String, CaseIterable, Identifiable {
     case containers = "Containers"

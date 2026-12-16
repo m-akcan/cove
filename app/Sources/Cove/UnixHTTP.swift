@@ -119,6 +119,37 @@ final class UnixHTTP: @unchecked Sendable {
         return handle
     }
 
+    /// POST that upgrades the connection to a raw two-way byte stream
+    /// (docker exec/attach). Returns the socket and any bytes already read
+    /// past the response head. The caller owns and closes the fd.
+    func hijack(_ path: String, json: Any) throws -> (fd: Int32, early: Data) {
+        let fd = try connect(timeout: 10)
+        do {
+            let body = try JSONSerialization.data(withJSONObject: json)
+            var all = Data(("POST \(path) HTTP/1.1\r\nHost: docker\r\nUser-Agent: Cove\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n" +
+                            "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n").utf8)
+            all.append(body)
+            try all.withUnsafeBytes { p in
+                var off = 0
+                while off < p.count {
+                    let n = write(fd, p.baseAddress! + off, p.count - off)
+                    if n <= 0 { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                    off += n
+                }
+            }
+            var r = Reader(fd: fd)
+            let (code, _) = try r.readHead()
+            guard code == 101 || code == 200 else { throw HTTPError(status: code, message: "exec start failed") }
+            // interactive from here on: no read timeout
+            var tv = timeval(tv_sec: 0, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            return (fd, r.buf)
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
     // MARK: plumbing
 
     private func connect(timeout: TimeInterval) throws -> Int32 {
