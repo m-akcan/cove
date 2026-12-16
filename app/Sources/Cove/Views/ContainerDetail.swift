@@ -294,7 +294,7 @@ struct StatsView: View {
                         StatTile(title: "Network in", value: Fmt.bytes(last.netRx), values: [])
                         StatTile(title: "Network out", value: Fmt.bytes(last.netTx), values: [])
                     }
-                    Text("Live while this tab is open; nothing is sampled in the background.")
+                    Text("Updates while this tab is open.")
                         .font(.caption).foregroundStyle(.tertiary)
                 }
                 .padding(20)

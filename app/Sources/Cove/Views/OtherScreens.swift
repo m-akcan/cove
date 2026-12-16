@@ -123,7 +123,7 @@ struct EngineScreen: View {
                         Text("Memory on your Mac").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(Fmt.mib(s.footprint)).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit()
-                            Text("what Activity Monitor shows for the whole engine").font(.callout).foregroundStyle(.tertiary)
+                            Text("as shown in Activity Monitor").font(.callout).foregroundStyle(.tertiary)
                         }
                     }
                     MemoryBar(resident: s.guestResident, ceiling: s.guestRAM)
@@ -151,7 +151,7 @@ struct EngineScreen: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Resources").font(.headline)
-                    Text("Limits, not reservations: unused guest memory is handed back to macOS automatically. Applies on the next engine start.")
+                    Text("The engine takes memory only as containers need it and hands unused memory back to macOS. Changes apply the next time the engine starts.")
                         .font(.callout).foregroundStyle(.secondary)
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
                         GridRow {
@@ -181,7 +181,7 @@ struct EngineScreen: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Use from the terminal").font(.headline)
                     CommandSnippet("export DOCKER_HOST=unix://\(CovePaths.dockerSocket.path)")
-                    Text("Cove never changes your current docker context.").font(.caption).foregroundStyle(.tertiary)
+                    Text("Your docker context stays as it is.").font(.caption).foregroundStyle(.tertiary)
                 }
             }
             .padding(28)

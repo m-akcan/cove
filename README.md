@@ -38,7 +38,7 @@ noise is about ±0.15 s.
 | window in front | 0.05 s | 0.87–0.88 s | 37–52 MB |
 | app in background | 0.00 s | 0.59–0.61 s | |
 
-The container list follows the Docker events stream, with no timers.
+The container list updates from the Docker events stream.
 Engine numbers are polled only while a window or the menu is visible.
 Logs and stats stream only for the open tab.
 
@@ -92,8 +92,8 @@ macOS                                         Linux guest (7.3.9, built-in only)
 ```
 
 * **Idle costs nothing.** With the in-kernel GIC, WFI and the virtual timer
-  never leave the macOS kernel. The agent, port forwarder and reaper block
-  instead of polling. Guest housekeeping is stretched out (`stat_interval`,
+  never leave the macOS kernel. The agent, port forwarder and reaper sleep
+  until there is work. Guest housekeeping is stretched out (`stat_interval`,
   power-efficient workqueues, NO_HZ).
 * **Disk space goes back to macOS.** The data disk is a sparse file.
   DISCARD/WRITE_ZEROES punch APFS holes, and the guest filesystem uses a
@@ -121,8 +121,8 @@ macOS                                         Linux guest (7.3.9, built-in only)
 
 ## Limitations (today)
 
-* **x86 images are not supported.** Rosetta for Linux is only available to
-  Virtualization.framework VMs, not to a custom Hypervisor.framework VMM.
+* **x86 images are not supported.** Rosetta for Linux works only with
+  Virtualization.framework VMs, and Cove uses its own Hypervisor.framework VMM.
   qemu-user binfmt emulation is the planned (slow) fallback.
 * **Networking is TCP plus DNS, IPv4 only.**
   * No ICMP: `ping` fails.
