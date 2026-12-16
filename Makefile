@@ -1,0 +1,30 @@
+# Skiff build. `make` builds and signs the host binary.
+PROFILE ?= release
+CARGO_FLAGS := $(if $(filter release,$(PROFILE)),--release,)
+BIN := target/$(PROFILE)/skiff
+
+.PHONY: all build sign kernel rootfs agent guest clean bench
+all: build sign
+
+build:
+	cargo build $(CARGO_FLAGS) -p skiff
+
+sign:
+	codesign -f -s - --entitlements entitlements.plist $(BIN)
+
+kernel:
+	guest/kernel/build.sh
+
+agent:
+	guest/agent/build.sh
+
+rootfs: agent
+	guest/rootfs/build.sh
+
+guest: kernel rootfs
+
+bench:
+	bench/run.sh
+
+clean:
+	cargo clean

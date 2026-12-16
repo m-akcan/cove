@@ -1,0 +1,6 @@
+/target
+/.cache
+/guest/out
+/guest/agent/target
+*.img
+.DS_Store

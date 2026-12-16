@@ -1,0 +1,16 @@
+[package]
+name = "skiff"
+description = "Skiff: a tiny, fast, free Docker engine for macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skiff"
+path = "src/main.rs"
+
+[dependencies]
+vmm = { path = "../vmm" }
+hvf = { path = "../hvf" }
+libc = "0.2"
+log = { version = "0.4", features = ["std"] }

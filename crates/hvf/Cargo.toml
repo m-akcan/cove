@@ -1,0 +1,8 @@
+[package]
+name = "hvf"
+description = "Minimal safe bindings to Apple Hypervisor.framework (arm64) incl. the in-kernel GICv3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
