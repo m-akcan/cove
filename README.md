@@ -28,7 +28,9 @@ open dist/Cove.app
 ```
 
 A native SwiftUI window shows containers grouped by compose project, with
-live logs, stats and info. It also lists images and volumes, and an engine
+live logs, stats, a terminal and info. The terminal opens a shell in the
+container through the Docker API (no docker CLI needed), using
+[SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for emulation. It also lists images and volumes, and an engine
 page has memory numbers and resource limits. A menu bar item shows engine
 state and running containers. The app talks only to Cove's own socket and
 never changes your docker context. Quitting the app leaves the engine
@@ -47,6 +49,20 @@ noise is about ±0.15 s.
 The container list updates from the Docker events stream.
 Engine numbers are polled only while a window or the menu is visible.
 Logs and stats stream only for the open tab.
+
+## AI agents
+
+`cove mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin/stdout. It lets an agent list containers and images, read
+logs, inspect, run, exec into, start, stop and remove containers on Cove. It
+talks to Cove's socket directly and leaves your docker context alone.
+`remove_container` is marked destructive, so clients ask before it runs.
+
+```bash
+claude mcp add cove -- "$PWD/target/release/cove" mcp      # Claude Code
+```
+
+Other MCP clients take the same command: `cove mcp`.
 
 ## Numbers
 
@@ -152,13 +168,18 @@ macOS                                         Linux guest (7.3.9, built-in only)
   about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
 * Requires macOS 15+ for the in-kernel GIC.
-* The app has no in-app terminal yet (Shell opens Terminal.app), no image
-  pull/build UI, no local domains or HTTPS, and no native AI-agent sandboxes
-  yet (phase 4).
+* The app has no image pull/build UI, no local domains or HTTPS, and no
+  Kubernetes yet.
 * Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
   connection can delay others.
 
 ## Debugging
+
+`COVE_KERNEL_ARGS="cpuidle_haltpoll.force=1"` turns on guest halt polling
+(an arm64 port of Linux's cpuidle-haltpoll, `guest/kernel/0001-arm64-haltpoll.patch`):
+vCPUs spin briefly before halting. On a quiet Mac small-file work over bind
+mounts got about 25% faster, but idle CPU rose about 40%, `docker run` got
+slower, and with the Mac busy everything got much slower. It is off by default.
 
 `cove exec <cmd>` runs a shell command in the VM. `cove ledger` dumps memory
 accounting. `COVE_LOG=debug` turns on debug logging. `COVE_TRACE_MEM=1`

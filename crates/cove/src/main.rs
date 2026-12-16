@@ -3,6 +3,7 @@
 mod daemon;
 mod dns;
 mod logger;
+mod mcp;
 mod paths;
 
 use std::io::{BufRead, BufReader, Write};
@@ -25,6 +26,7 @@ USAGE:
     cove context                                        create the `cove` docker context
     cove env                                            print DOCKER_HOST for this shell
     cove exec <cmd>                                     run a shell command inside the VM
+    cove mcp                                            MCP server on stdio, for AI agents
 
 Then:  docker --context cove run --rm hello-world
 ";
@@ -245,6 +247,7 @@ fn main() {
         "stats" | "ledger" => println!("{}", serde_json::to_string_pretty(&ctl(cmd).unwrap_or_default()).unwrap()),
         "context" => context(),
         "exec" => exec(rest),
+        "mcp" => mcp::serve(),
         "env" => println!("export DOCKER_HOST=unix://{}", paths::docker_sock().display()),
         _ => print!("{USAGE}"),
     }
