@@ -14,6 +14,34 @@ target/release/cove context        # creates the `cove` docker context (doesn't 
 docker --context cove run --rm hello-world
 ```
 
+## The app
+
+```bash
+make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode needed)
+open dist/Cove.app
+```
+
+A native SwiftUI window shows containers grouped by compose project, with
+live logs, stats and info. It also lists images and volumes, and an engine
+page has memory numbers and resource limits. A menu bar item shows engine
+state and running containers. The app talks only to Cove's own socket and
+never changes your docker context. Quitting the app leaves the engine
+running.
+
+Idle cost, measured in one engine session at 2 GB with two compose
+containers (nginx, redis) running. Each figure is two 60 s samples; sample
+noise is about ±0.15 s.
+
+| | app CPU / min | engine CPU / min | app memory |
+|---|---|---|---|
+| no app | — | 0.74–0.78 s | — |
+| window in front | 0.05 s | 0.87–0.88 s | 37–52 MB |
+| app in background | 0.00 s | 0.59–0.61 s | |
+
+The container list updates from the Docker events stream.
+Engine numbers are polled only while a window or the menu is visible.
+Logs and stats stream only for the open tab.
+
 ## Numbers
 
 These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
@@ -64,8 +92,8 @@ macOS                                         Linux guest (7.3.9, built-in only)
 ```
 
 * **Idle costs nothing.** With the in-kernel GIC, WFI and the virtual timer
-  never leave the macOS kernel. The agent, port forwarder and reaper block
-  instead of polling. Guest housekeeping is stretched out (`stat_interval`,
+  never leave the macOS kernel. The agent, port forwarder and reaper sleep
+  until there is work. Guest housekeeping is stretched out (`stat_interval`,
   power-efficient workqueues, NO_HZ).
 * **Disk space goes back to macOS.** The data disk is a sparse file.
   DISCARD/WRITE_ZEROES punch APFS holes, and the guest filesystem uses a
@@ -93,8 +121,8 @@ macOS                                         Linux guest (7.3.9, built-in only)
 
 ## Limitations (today)
 
-* **x86 images are not supported.** Rosetta for Linux is only available to
-  Virtualization.framework VMs, not to a custom Hypervisor.framework VMM.
+* **x86 images are not supported.** Rosetta for Linux works only with
+  Virtualization.framework VMs, and Cove uses its own Hypervisor.framework VMM.
   qemu-user binfmt emulation is the planned (slow) fallback.
 * **Networking is TCP plus DNS, IPv4 only.**
   * No ICMP: `ping` fails.
@@ -110,7 +138,9 @@ macOS                                         Linux guest (7.3.9, built-in only)
   about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
 * Requires macOS 15+ for the in-kernel GIC.
-* No GUI yet (phase 3), and no native AI-agent sandboxes yet (phase 4).
+* The app has no in-app terminal yet (Shell opens Terminal.app), no image
+  pull/build UI, no local domains or HTTPS, and no native AI-agent sandboxes
+  yet (phase 4).
 * Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
   connection can delay others.
 

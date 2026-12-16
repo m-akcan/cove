@@ -1,0 +1,61 @@
+#!/bin/sh
+# Assemble Cove.app: the SwiftUI app, the engine (signed with the hypervisor
+# entitlement) and the guest kernel + rootfs. No Xcode needed.
+set -eu
+cd "$(dirname "$0")"
+ROOT=$(cd .. && pwd)
+OUT=${OUT:-$ROOT/dist}
+APP=$OUT/Cove.app
+VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/crates/cove/Cargo.toml" | head -1)
+
+for f in "$ROOT/target/release/cove" "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs"; do
+    [ -f "$f" ] || { echo "missing $f (run make, make guest)"; exit 1; }
+done
+
+swift build -c release --product Cove
+BIN=$(swift build -c release --product Cove --show-bin-path)/Cove
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/Cove"
+# The engine lives in Helpers: MacOS/cove would collide with MacOS/Cove on a
+# case-insensitive volume. It finds the guest in ../Resources.
+cp "$ROOT/target/release/cove" "$APP/Contents/Helpers/cove"
+cp "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs" "$APP/Contents/Resources/"
+
+ICON=$(mktemp -d)/Cove.iconset
+mkdir -p "$ICON"
+"$BIN" --icon "$ICON/../icon.png"
+for s in 16 32 128 256 512; do
+    sips -z $s $s "$ICON/../icon.png" --out "$ICON/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) "$ICON/../icon.png" --out "$ICON/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICON" -o "$APP/Contents/Resources/Cove.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Cove</string>
+    <key>CFBundleDisplayName</key><string>Cove</string>
+    <key>CFBundleIdentifier</key><string>dev.cove.app</string>
+    <key>CFBundleExecutable</key><string>Cove</string>
+    <key>CFBundleIconFile</key><string>Cove</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>CFBundleVersion</key><string>${VERSION}</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticTermination</key><false/>
+</dict>
+</plist>
+PLIST
+
+# Inside out: the engine keeps its entitlement; the bundle seal covers it
+# without re-signing (no --deep).
+codesign -f -s - --entitlements "$ROOT/entitlements.plist" "$APP/Contents/Helpers/cove"
+codesign -f -s - "$APP"
+codesign --verify --strict "$APP"
+echo "$APP"

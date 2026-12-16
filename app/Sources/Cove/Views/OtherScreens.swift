@@ -1,0 +1,261 @@
+import SwiftUI
+
+struct ImagesScreen: View {
+    @EnvironmentObject var model: AppModel
+    @ViewState private var selection = Set<ImageSummary.ID>()
+    @ViewState private var filter = ""
+
+    var body: some View {
+        let shown = filter.isEmpty ? model.images : model.images.filter { $0.tag.localizedCaseInsensitiveContains(filter) }
+        Table(shown, selection: $selection) {
+            TableColumn("Repository") { img in
+                HStack(spacing: 6) {
+                    Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
+                    Text(img.repository).fontWeight(.medium)
+                }
+            }
+            .width(min: 180, ideal: 260)
+            TableColumn("Tag") { img in Text(img.version).foregroundStyle(.secondary) }.width(min: 60, ideal: 110)
+            TableColumn("ID") { img in Text(img.shortID).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary) }
+                .width(min: 90, ideal: 110)
+            TableColumn("Size") { img in Text(Fmt.bytes(img.size)).monospacedDigit() }.width(min: 70, ideal: 90)
+            TableColumn("In use") { img in
+                if model.imageInUse(img) {
+                    Text("In use").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.running)
+                } else {
+                    Text("Unused").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+            }
+            .width(min: 60, ideal: 70)
+        }
+        .contextMenu(forSelectionType: ImageSummary.ID.self) { ids in
+            Button("Delete", role: .destructive) {
+                model.confirm("Delete \(ids.count == 1 ? "this image" : "\(ids.count) images")?", "Images used by a container can't be deleted.", button: "Delete") {
+                    for id in ids { model.perform(id) { try await $0.removeImage(id) } }
+                }
+            }
+        }
+        .searchable(text: $filter, placement: .toolbar, prompt: "Filter images")
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    let ids = selection
+                    model.confirm("Delete \(ids.count == 1 ? "this image" : "\(ids.count) images")?", "Images used by a container can't be deleted.", button: "Delete") {
+                        for id in ids { model.perform(id) { try await $0.removeImage(id) } }
+                        selection = []
+                    }
+                } label: { Label("Delete", systemImage: "trash") }
+                    .disabled(selection.isEmpty)
+            }
+            ToolbarItem {
+                Button { model.confirmPrune() } label: { Label("Clean Up", systemImage: "sparkles") }
+                    .help("Remove stopped containers, dangling images and unused volumes")
+            }
+        }
+        .navigationTitle("Images")
+        .navigationSubtitle("\(model.images.count) images · \(Fmt.bytes(model.images.reduce(0) { $0 + $1.size }))")
+        .overlay {
+            if model.images.isEmpty { Placeholder(symbol: "square.stack.3d.up", title: "No images") }
+        }
+    }
+}
+
+struct VolumesScreen: View {
+    @EnvironmentObject var model: AppModel
+    @ViewState private var selection = Set<Volume.ID>()
+
+    var body: some View {
+        Table(model.volumes, selection: $selection) {
+            TableColumn("Name") { v in
+                HStack(spacing: 6) {
+                    Image(systemName: "externaldrive").foregroundStyle(.secondary)
+                    Text(v.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .width(min: 200, ideal: 280)
+            TableColumn("Project") { v in Text(v.composeProject ?? "—").foregroundStyle(.secondary) }.width(min: 80, ideal: 120)
+            TableColumn("Driver") { v in Text(v.driver).foregroundStyle(.secondary) }.width(min: 50, ideal: 70)
+            TableColumn("Mount point") { v in
+                Text(v.mountpoint).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .contextMenu(forSelectionType: Volume.ID.self) { ids in
+            Button("Delete", role: .destructive) {
+                model.confirm("Delete \(ids.count == 1 ? "this volume" : "\(ids.count) volumes")?", "The data in it is gone for good.", button: "Delete") {
+                    for id in ids { model.perform(id) { try await $0.removeVolume(id) } }
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    let ids = selection
+                    model.confirm("Delete \(ids.count == 1 ? "this volume" : "\(ids.count) volumes")?", "The data in it is gone for good.", button: "Delete") {
+                        for id in ids { model.perform(id) { try await $0.removeVolume(id) } }
+                        selection = []
+                    }
+                } label: { Label("Delete", systemImage: "trash") }
+                    .disabled(selection.isEmpty)
+            }
+        }
+        .navigationTitle("Volumes")
+        .navigationSubtitle("\(model.volumes.count) volumes")
+        .overlay {
+            if model.volumes.isEmpty { Placeholder(symbol: "externaldrive", title: "No volumes") }
+        }
+    }
+}
+
+struct EngineScreen: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var monitor: EngineMonitor
+    @AppStorage("memoryMiB") private var memoryMiB = 0
+    @AppStorage("cpus") private var cpus = 0
+
+    private let hostCores = ProcessInfo.processInfo.activeProcessorCount
+    private let hostMemMiB = Int(ProcessInfo.processInfo.physicalMemory >> 20)
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if let s = monitor.status, model.engine == .running {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Memory on your Mac").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(Fmt.mib(s.footprint)).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit()
+                            Text("as shown in Activity Monitor").font(.callout).foregroundStyle(.tertiary)
+                        }
+                    }
+                    MemoryBar(resident: s.guestResident, ceiling: s.guestRAM)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
+                        Metric(title: "Returned to macOS", value: Fmt.mib(s.returned), caption: "freed guest memory, since start")
+                        Metric(title: "CPU time", value: "\(s.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) s", caption: "total, all vCPUs")
+                        Metric(title: "Uptime", value: Fmt.duration(s.uptime), caption: "booted in \(s.bootMs) ms")
+                        Metric(title: "Published ports", value: "\(s.ports.count)", caption: s.ports.prefix(2).joined(separator: ", "))
+                    }
+                    HStack(spacing: 8) {
+                        Button { model.reclaim() } label: { Label("Reclaim Memory Now", systemImage: "arrow.down.circle") }
+                        Button { NSWorkspace.shared.open(CovePaths.logFile) } label: { Label("Engine Log", systemImage: "doc.text") }
+                        Spacer()
+                        Button(role: .destructive) { model.stopEngine() } label: { Label("Stop Engine", systemImage: "stop.fill") }
+                    }
+                    .controlSize(.regular)
+                } else {
+                    HStack {
+                        Text("The engine is stopped.").foregroundStyle(.secondary)
+                        Button("Start Engine") { model.startEngine() }.disabled(model.engine != .stopped)
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Resources").font(.headline)
+                    Text("The engine takes memory only as containers need it and hands unused memory back to macOS. Changes apply the next time the engine starts.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Memory limit")
+                            Picker("", selection: $memoryMiB) {
+                                Text("Default (4 GB)").tag(0)
+                                ForEach([2048, 4096, 6144, 8192, 12288, 16384].filter { $0 <= hostMemMiB }, id: \.self) { m in
+                                    Text("\(m / 1024) GB").tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 160)
+                        }
+                        GridRow {
+                            Text("CPUs")
+                            Picker("", selection: $cpus) {
+                                Text("All (\(hostCores))").tag(0)
+                                ForEach(Array(stride(from: 2, to: hostCores, by: 2)), id: \.self) { n in Text("\(n)").tag(n) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 160)
+                        }
+                    }
+                    .font(.system(size: 13))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Use from the terminal").font(.headline)
+                    CommandSnippet("export DOCKER_HOST=unix://\(CovePaths.dockerSocket.path)")
+                    Text("Your docker context stays as it is.").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle("Engine")
+        .navigationSubtitle(model.engine == .running ? "Running" : "Stopped")
+    }
+}
+
+struct MemoryBar: View {
+    let resident: Int64
+    let ceiling: Int64
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Guest RAM in use").font(.system(size: 12, weight: .medium))
+                Spacer()
+                Text("\(Fmt.mib(resident)) of \(Fmt.mib(ceiling)) limit").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule()
+                        .fill(LinearGradient(colors: [.coveAccent, .coveAccent.opacity(0.7)], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(6, g.size.width * CGFloat(Double(resident) / Double(max(ceiling, 1)))))
+                }
+            }
+            .frame(height: 8)
+        }
+    }
+}
+
+struct Metric: View {
+    let title: String
+    let value: String
+    let caption: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).tracking(0.6)
+            Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(caption).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct CommandSnippet: View {
+    let text: String
+    @ViewState private var copied = false
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        HStack {
+            Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                copied = true
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .buttonStyle(.borderless)
+            .help("Copy")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}

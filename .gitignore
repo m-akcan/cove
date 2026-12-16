@@ -4,3 +4,5 @@
 /guest/agent/target
 *.img
 .DS_Store
+/dist
+/app/.build
