@@ -46,6 +46,8 @@ struct Status {
     k8s: String,
     k8s_error: Option<String>,
     k8s_note: Option<String>,
+    /// Mac port for the Kubernetes API: 6443, or a free one if that is taken
+    k8s_api_port: Option<u16>,
 }
 
 struct Shared {
@@ -172,6 +174,17 @@ fn control_loop(shared: Arc<Shared>, s: UnixStream) {
                     let yaml = msg["kubeconfig"].as_str().unwrap_or_default().to_string();
                     let shared = shared.clone();
                     std::thread::spawn(move || {
+                        // the API's listener on the Mac is set up when the guest
+                        // reports its ports, normally well before the node is ready
+                        let mut port = None;
+                        for _ in 0..100 {
+                            port = shared.status.lock().unwrap().k8s_api_port;
+                            if port.is_some() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        let yaml = k8s::with_api_port(&yaml, port.unwrap_or(k8s::API_PORT));
                         let note = k8s::install_kubeconfig(&yaml).unwrap_or_else(|e| format!("kubeconfig: {e}"));
                         log::info!("kubernetes: {note}");
                         shared.status.lock().unwrap().k8s_note = Some(note);
@@ -243,6 +256,9 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
                     for l in ls.iter() {
                         kq.delete_fd(l.as_raw_fd());
                     }
+                    if k.0 == "127.0.0.1" && k.1 == k8s::API_PORT {
+                        shared.status.lock().unwrap().k8s_api_port = None;
+                    }
                     log::info!("port forward removed: {}:{}", k.0, k.1);
                 }
                 keep
@@ -256,16 +272,21 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
                 } else {
                     vec![format!("0.0.0.0:{}", k.1), format!("[::]:{}", k.1)]
                 };
-                let mut ls = Vec::new();
-                for b in binds {
-                    match TcpListener::bind(b.as_str()) {
-                        Ok(l) => {
-                            let _ = l.set_nonblocking(true);
-                            let _ = kq.add_read(l.as_raw_fd(), l.as_raw_fd() as usize | (1 << 40));
-                            ls.push(l);
-                        }
-                        Err(e) => log::warn!("port forward {b}: {e}"),
+                let is_api = k.0 == "127.0.0.1" && k.1 == k8s::API_PORT;
+                let ls = if is_api {
+                    // something else (another Kubernetes, often) may hold 6443;
+                    // then use a free port and put it in the kubeconfig
+                    let (port, ls) = bind_api_port(k8s::API_PORT);
+                    shared.status.lock().unwrap().k8s_api_port = Some(port);
+                    if port != k8s::API_PORT {
+                        log::info!("port {} is in use; the Kubernetes API is on 127.0.0.1:{port}", k8s::API_PORT);
                     }
+                    ls
+                } else {
+                    binds.iter().filter_map(|b| bind_listener(b)).collect()
+                };
+                for l in &ls {
+                    let _ = kq.add_read(l.as_raw_fd(), l.as_raw_fd() as usize | (1 << 40));
                 }
                 log::info!("port forward added: {}:{} ({} listeners)", k.0, k.1, ls.len());
                 active.insert(k.clone(), ls);
@@ -290,6 +311,41 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
             }
         }
     }
+}
+
+fn bind_listener(addr: &str) -> Option<TcpListener> {
+    match TcpListener::bind(addr) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            Some(l)
+        }
+        Err(e) => {
+            log::warn!("port forward {addr}: {e}");
+            None
+        }
+    }
+}
+
+/// Listeners on 127.0.0.1 and ::1 for the Kubernetes API: `want` if both
+/// are free, otherwise the first port from 16443 that is.
+fn bind_api_port(want: u16) -> (u16, Vec<TcpListener>) {
+    for port in std::iter::once(want).chain(16443..16543) {
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", port)) else { continue };
+        let v6 = TcpListener::bind(("::1", port));
+        if let Err(e) = &v6 {
+            // no IPv6 loopback at all is fine; a taken one is not
+            if e.kind() == io::ErrorKind::AddrInUse {
+                continue;
+            }
+        }
+        let ls: Vec<TcpListener> = std::iter::once(v4).chain(v6.ok()).collect();
+        for l in &ls {
+            let _ = l.set_nonblocking(true);
+        }
+        return (port, ls);
+    }
+    log::warn!("no free port for the Kubernetes API");
+    (want, Vec::new())
 }
 
 fn exec_sock_listener(vsock: VsockHandle) -> io::Result<()> {
