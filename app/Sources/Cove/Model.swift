@@ -144,6 +144,13 @@ final class AppModel: ObservableObject {
         Task { _ = await EngineControl.send("reclaim") }
     }
 
+    /// Kubernetes takes effect right away; the engine remembers the choice.
+    func setKubernetes(_ on: Bool) {
+        status?.k8sWanted = on
+        status?.k8s = on ? "starting" : "stopping"
+        Task { _ = await EngineControl.send(on ? "k8s on" : "k8s off", timeout: 5) }
+    }
+
     // MARK: visibility-scoped polling
 
     /// The main window and the menu bar panel, reported by WindowReader.
@@ -235,7 +242,8 @@ final class AppModel: ObservableObject {
             async let v = docker.volumes()
             do {
                 let (cs, ims, vols) = try await (c, i, v)
-                containers = cs.sorted { ($0.composeProject ?? $0.name, $0.name) < ($1.composeProject ?? $1.name, $1.name) }
+                containers = Self.latestPodContainers(cs.filter { !$0.isKubeSandbox })
+                    .sorted { ($0.group ?? $0.name, $0.name) < ($1.group ?? $1.name, $1.name) }
                 images = ims.sorted { $0.tag < $1.tag }
                 volumes = vols.sorted { $0.name < $1.name }
             } catch {
@@ -321,16 +329,33 @@ final class AppModel: ObservableObject {
 
     var runningCount: Int { containers.filter(\.isRunning).count }
 
+    /// The kubelet keeps a pod container's last run after a restart, for
+    /// its logs; list only the newest run of each.
+    static func latestPodContainers(_ cs: [Container]) -> [Container] {
+        var newest: [String: Container] = [:]
+        var out: [Container] = []
+        for c in cs {
+            guard let ns = c.kubeNamespace, let pod = c.kubePod, let name = c.labels?["io.kubernetes.container.name"] else {
+                out.append(c)
+                continue
+            }
+            let key = "\(ns)/\(pod)/\(name)"
+            if let seen = newest[key], seen.created >= c.created { continue }
+            newest[key] = c
+        }
+        return out + newest.values
+    }
+
     /// Containers grouped by compose project; standalone ones under nil.
     var groupedContainers: [(project: String?, items: [Container])] {
         let q = search.lowercased()
         let filtered = q.isEmpty ? containers : containers.filter {
-            $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.composeProject ?? "").lowercased().contains(q)
+            $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
         }
         var groups: [String: [Container]] = [:]
         var loose: [Container] = []
         for c in filtered {
-            if let p = c.composeProject { groups[p, default: []].append(c) } else { loose.append(c) }
+            if let p = c.group { groups[p, default: []].append(c) } else { loose.append(c) }
         }
         var out: [(String?, [Container])] = groups.keys.sorted().map { ($0, groups[$0]!) }
         if !loose.isEmpty { out.append((nil, loose)) }

@@ -26,17 +26,35 @@ pub fn setup() {
     sys::run("/sbin/ip", &["addr", "add", ADDR, "dev", "eth0"]);
     sys::run("/sbin/ip", &["link", "set", "eth0", "up"]);
     sys::run("/sbin/ip", &["route", "add", "default", "via", GW, "dev", "eth0"]);
+    apply_rules(false);
+    sys::write_file("/etc/resolv.conf", &format!("nameserver {GW}\noptions ndots:0 timeout:5 attempts:2\n"));
+
+    std::thread::spawn(tcp_proxy);
+    std::thread::spawn(dns_proxy);
+}
+
+/// Kubernetes pod and service ranges (k3s defaults). While Kubernetes runs
+/// they stay inside the VM instead of being tunnelled to the Mac.
+pub const K8S_CIDRS: &str = "10.42.0.0/16, 10.43.0.0/16";
+
+/// (Re)load the `cove` nftables table. With `k8s`, cluster traffic is exempt.
+pub fn apply_rules(k8s: bool) {
+    let exempt = if k8s { format!("ip daddr {{ {K8S_CIDRS} }} return") } else { String::new() };
     let rules = format!(
-        r#"table ip cove {{
+        r#"table ip cove
+delete table ip cove
+table ip cove {{
   chain prerouting {{
     type nat hook prerouting priority dstnat - 10; policy accept;
     fib daddr type local return
+    {exempt}
     meta l4proto tcp fib daddr oif "eth0" redirect to :{TCP_PROXY_PORT}
     udp dport 53 fib daddr oif "eth0" dnat to 127.0.0.1:{DNS_PORT}
   }}
   chain output {{
     type nat hook output priority dstnat - 10; policy accept;
     oifname != "eth0" return
+    {exempt}
     meta l4proto tcp redirect to :{TCP_PROXY_PORT}
     udp dport 53 dnat to 127.0.0.1:{DNS_PORT}
   }}
@@ -44,11 +62,9 @@ pub fn setup() {
 "#
     );
     sys::write_file("/run/cove.nft", &rules);
-    sys::run("/usr/sbin/nft", &["-f", "/run/cove.nft"]);
-    sys::write_file("/etc/resolv.conf", &format!("nameserver {GW}\noptions ndots:0 timeout:5 attempts:2\n"));
-
-    std::thread::spawn(tcp_proxy);
-    std::thread::spawn(dns_proxy);
+    if !sys::run("/usr/sbin/nft", &["-f", "/run/cove.nft"]) {
+        log("nft: loading rules failed");
+    }
 }
 
 fn original_dst(fd: i32) -> Option<SocketAddrV4> {

@@ -39,6 +39,10 @@ struct EngineStatus: Sendable, Equatable {
     var guestRAM: Int64
     var ports: [String]
     var fastDisk = false
+    /// off, downloading, starting, running, stopping or error
+    var k8s = "off"
+    var k8sError: String?
+    var k8sWanted = false
 
     init(json: [String: Any]) {
         func i(_ k: String) -> Int64 { (json[k] as? NSNumber)?.int64Value ?? 0 }
@@ -53,6 +57,9 @@ struct EngineStatus: Sendable, Equatable {
         guestRAM = i("guest_ram_bytes")
         ports = json["ports"] as? [String] ?? []
         fastDisk = json["fast_disk"] as? Bool ?? false
+        k8s = json["k8s"] as? String ?? "off"
+        k8sError = json["k8s_error"] as? String
+        k8sWanted = json["k8s_wanted"] as? Bool ?? false
     }
 
     init(ready: Bool, bootMs: Int, uptime: Int, pid: Int, footprint: Int64, cpuSeconds: Double, returned: Int64, guestResident: Int64, guestRAM: Int64, ports: [String]) {

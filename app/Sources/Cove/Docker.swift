@@ -36,7 +36,14 @@ struct Container: Codable, Identifiable, Hashable, Sendable {
     var isRunning: Bool { state == "running" }
     var composeProject: String? { labels?["com.docker.compose.project"] }
     var composeService: String? { labels?["com.docker.compose.service"] }
-    var displayName: String { composeService ?? name }
+    /// Kubernetes pods run as Docker containers when Kubernetes is on.
+    var kubeNamespace: String? { labels?["io.kubernetes.pod.namespace"] }
+    var kubePod: String? { labels?["io.kubernetes.pod.name"] }
+    /// a pod's network placeholder ("pause") container
+    var isKubeSandbox: Bool { labels?["io.kubernetes.docker.type"] == "podsandbox" }
+    /// list group: the compose project, or the pod's Kubernetes namespace
+    var group: String? { composeProject ?? kubeNamespace.map { "Kubernetes: \($0)" } }
+    var displayName: String { composeService ?? kubePod ?? name }
 
     /// Published host ports, de-duplicated across IPv4/IPv6 bindings.
     var publishedPorts: [PortBinding] {

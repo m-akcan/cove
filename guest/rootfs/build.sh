@@ -12,7 +12,8 @@ docker --context "$CTX" run --rm \
       --repositories-file /etc/apk/repositories --no-cache \
       alpine-baselayout busybox busybox-binsh musl ca-certificates \
       docker-engine containerd crun runc tini-static \
-      iptables ip6tables nftables e2fsprogs
+      iptables ip6tables nftables e2fsprogs \
+      socat  # kubectl port-forward, when Kubernetes is on
     install -m 0755 /out/cove-agent /rootfs/sbin/cove-agent
     mkdir -p /rootfs/etc/docker /rootfs/Users /rootfs/Volumes /rootfs/private /rootfs/mnt/mac /rootfs/opt
     install -m 0644 /cfg/daemon.json /rootfs/etc/docker/daemon.json
