@@ -116,16 +116,23 @@ pub fn install_kubeconfig(k3s_yaml: &str) -> Result<String, String> {
     let own = kubeconfig_path();
     write_private(&own, &ours).map_err(|e| format!("{}: {e}", own.display()))?;
     let home = std::env::var("HOME").map_err(|_| "no HOME")?;
-    let kube_dir = Path::new(&home).join(".kube");
+    merge_kubeconfig(&Path::new(&home).join(".kube"), &own, &ours)
+}
+
+/// Add the cove entries to kube_dir/config, keeping everything else in it,
+/// including its current context.
+fn merge_kubeconfig(kube_dir: &Path, own: &Path, ours: &str) -> Result<String, String> {
     let target = kube_dir.join("config");
     if !target.exists() {
         std::fs::create_dir_all(&kube_dir).map_err(|e| e.to_string())?;
-        write_private(&target, &ours).map_err(|e| e.to_string())?;
+        write_private(&target, ours).map_err(|e| e.to_string())?;
         return Ok(format!("wrote {}", target.display()));
     }
     let Some(kubectl) = kubectl() else {
         return Ok(format!("kubectl not found; use KUBECONFIG={}", own.display()));
     };
+    // some people keep ~/.kube/config as a link to a file in a dotfiles repo
+    let target = std::fs::canonicalize(&target).unwrap_or(target);
     let backup = kube_dir.join("config.before-cove");
     if !backup.exists() {
         std::fs::copy(&target, &backup).map_err(|e| format!("backup: {e}"))?;
@@ -148,6 +155,61 @@ pub fn install_kubeconfig(k3s_yaml: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    const OTHER: &str = "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://prod.example:443\n  name: prod\ncontexts:\n- context:\n    cluster: prod\n    user: alice\n  name: prod\ncurrent-context: prod\nusers:\n- name: alice\n  user:\n    token: secret-a\n";
+    const K3S: &str = "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://127.0.0.1:6443\n  name: default\ncontexts:\n- context:\n    cluster: default\n    user: default\n  name: default\ncurrent-context: default\nusers:\n- name: default\n  user:\n    token: TOKEN1\n";
+
+    /// merges into someone else's kubeconfig: keeps their entries and
+    /// current context, backs up once, replaces an older cove entry
+    #[test]
+    fn merges_into_existing_config() {
+        use std::os::unix::fs::PermissionsExt;
+        if super::kubectl().is_none() {
+            eprintln!("kubectl not installed; skipping");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cove-kube-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config");
+        let own = dir.join("cove-kubeconfig");
+        std::fs::write(&config, OTHER).unwrap();
+        for token in ["TOKEN1", "TOKEN2"] {
+            let ours = super::rename(&K3S.replace("TOKEN1", token));
+            std::fs::write(&own, &ours).unwrap();
+            super::merge_kubeconfig(&dir, &own, &ours).unwrap();
+        }
+        let merged = std::fs::read_to_string(&config).unwrap();
+        assert!(merged.contains("current-context: prod"), "{merged}");
+        assert!(merged.contains("secret-a") && merged.contains("prod.example"), "{merged}");
+        assert!(merged.contains("TOKEN2") && !merged.contains("TOKEN1"), "{merged}");
+        assert_eq!(merged.matches("name: cove").count(), 3, "{merged}");
+        assert_eq!(std::fs::read_to_string(dir.join("config.before-cove")).unwrap(), OTHER);
+        assert_eq!(std::fs::metadata(&config).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// a ~/.kube/config that links to a dotfiles repo stays a link
+    #[test]
+    fn follows_symlinked_config() {
+        if super::kubectl().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cove-kube-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("dotfiles-kubeconfig");
+        std::fs::write(&real, OTHER).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("config")).unwrap();
+        let own = dir.join("cove-kubeconfig");
+        let ours = super::rename(K3S);
+        std::fs::write(&own, &ours).unwrap();
+        super::merge_kubeconfig(&dir, &own, &ours).unwrap();
+        assert!(dir.join("config").is_symlink());
+        let merged = std::fs::read_to_string(&real).unwrap();
+        assert!(merged.contains("name: cove") && merged.contains("current-context: prod"), "{merged}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn renames_default() {
         let y = "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n  name: default\ncontexts:\n- context:\n    cluster: default\n    user: default\n  name: default\ncurrent-context: default\nusers:\n- name: default\n  user:\n    token: x\n";

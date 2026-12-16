@@ -274,7 +274,7 @@ struct KubernetesSection: View {
                     .disabled(!running || state == "downloading" || state == "stopping")
                 if running { stateLabel(state, error: s?.k8sError) }
             }
-            Text("A one-node k3s cluster on Cove's Docker engine. Pods can use images you build with docker, no registry needed, and LoadBalancer services answer on localhost. While on it uses about 600 MB of memory and a fifth of a CPU core; turning it off removes its containers and keeps the cluster for next time.")
+            Text("A one-node k3s cluster on Cove's Docker engine. Pods can use images you build with docker, no registry needed, and LoadBalancer services answer on localhost. While on it uses about 850 MB more memory on your Mac and a fifth of a CPU core; turning it off removes its containers and keeps the cluster for next time.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if state == "running" {
