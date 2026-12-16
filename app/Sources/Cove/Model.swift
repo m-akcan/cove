@@ -67,18 +67,26 @@ final class AppModel: ObservableObject {
         self.fixtures = fixtures
         guard !fixtures else { return }
         watcher = RunDirWatcher { [weak self] in self?.probe() }
+        watchVisibility()
         probe()
     }
 
     // MARK: engine lifecycle
 
     /// Re-derive engine state from the sockets (the CLI may start/stop it too).
+    private let tracePoll = ProcessInfo.processInfo.environment["COVE_TRACE_POLL"] != nil
+
     func probe() {
         guard !fixtures else { return }
+        if tracePoll { print("probe \(Date().timeIntervalSince1970) window=\(windowVisible) menu=\(menuVisible)") ; fflush(stdout) }
         Task {
             let st = await EngineControl.send("status", timeout: 2).map(EngineStatus.init)
             let up = st?.ready == true
             if let st { status = st }
+            // Engine started elsewhere (CLI) and still booting: look again soon.
+            if st != nil, !up, engine == .stopped {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.probe() }
+            }
             if up {
                 if engine != .running && engine != .stopping {
                     engine = .running
@@ -137,25 +145,48 @@ final class AppModel: ObservableObject {
 
     // MARK: visibility-scoped polling
 
-    private var windowVisible = false
-    private var menuVisible = false
-    private var appActive = true
+    /// The main window and the menu bar panel, reported by WindowReader.
+    /// Visibility is read from the windows themselves (occlusion, key state)
+    /// rather than onAppear/onDisappear, which a MenuBarExtra may not send.
+    weak var mainWindow: NSWindow? { didSet { updatePolling() } }
+    weak var menuWindow: NSWindow? { didSet { updatePolling() } }
+    private var observers: [NSObjectProtocol] = []
 
-    func setWindowVisible(_ v: Bool) { windowVisible = v; updatePolling() }
-    func setMenuVisible(_ v: Bool) { menuVisible = v; updatePolling() }
-    func setAppActive(_ v: Bool) { appActive = v; updatePolling() }
+    private func watchVisibility() {
+        let nc = NotificationCenter.default
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.willCloseNotification, NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePolling() }
+            })
+        }
+    }
+
+    private var windowVisible: Bool {
+        guard let w = mainWindow, w.isVisible, !w.isMiniaturized else { return false }
+        return NSApp.isActive && w.occlusionState.contains(.visible)
+    }
+    private var menuVisible: Bool {
+        guard let w = menuWindow else { return false }
+        return w.isVisible && w.occlusionState.contains(.visible)
+    }
 
     /// Engine numbers refresh only while someone can see them: every 2 s on
     /// the Engine page or in the menu, every 5 s for the sidebar card.
     private func updatePolling() {
         guard !fixtures else { return }
-        let want = (windowVisible && appActive) || menuVisible
-        let interval: TimeInterval = (menuVisible || (section == .engine && appActive)) ? 2 : 5
+        let menu = menuVisible
+        let want = windowVisible || menu
+        let interval: TimeInterval = (menu || section == .engine) ? 2 : 5
         if want, pollTimer?.timeInterval != interval {
             pollTimer?.invalidate()
             probe()
             let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.probe() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.updatePolling()
+                    if self.pollTimer != nil { self.probe() }
+                }
             }
             t.tolerance = interval / 4
             RunLoop.main.add(t, forMode: .common)
@@ -235,6 +266,33 @@ final class AppModel: ObservableObject {
     }
 
     @Published var toast: String?
+
+    struct Confirmation: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+        let button: String
+        let action: () -> Void
+    }
+    @Published var confirmation: Confirmation?
+
+    func confirm(_ title: String, _ message: String, button: String, action: @escaping () -> Void) {
+        confirmation = Confirmation(title: title, message: message, button: button, action: action)
+    }
+
+    func deleteContainer(_ c: Container) {
+        let go = { self.perform(c.id) { try await $0.removeContainer(c.id) } }
+        if c.isRunning {
+            confirm("Delete \(c.name)?", "The container is running. It will be stopped and removed; its volumes are kept.", button: "Delete", action: go)
+        } else {
+            go()
+        }
+    }
+
+    func confirmPrune() {
+        confirm("Clean up?", "Removes all stopped containers, dangling images and volumes no container uses. This can't be undone.",
+                button: "Clean Up") { self.prune() }
+    }
 
     func openShell(_ c: Container) {
         let script = """
@@ -328,10 +386,7 @@ enum Fmt {
     static func bytes(_ n: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: n, countStyle: .memory)
     }
-    static func mib(_ n: Int64) -> String {
-        let m = Double(n) / 1_048_576
-        return m >= 1024 ? String(format: "%.1f GB", m / 1024) : String(format: "%.0f MB", m)
-    }
+    static func mib(_ n: Int64) -> String { bytes(n) }
     static func duration(_ s: Int) -> String {
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m" }

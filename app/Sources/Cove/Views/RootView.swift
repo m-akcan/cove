@@ -32,10 +32,14 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) { Banner() }
         .tint(.coveAccent)
-        .onAppear { model.setWindowVisible(true) }
-        .onDisappear { model.setWindowVisible(false) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.setAppActive(true) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.setAppActive(false) }
+        .background(WindowReader { model.mainWindow = $0 })
+        .alert(model.confirmation?.title ?? "", isPresented: Binding(get: { model.confirmation != nil }, set: { if !$0 { model.confirmation = nil } }),
+               presenting: model.confirmation) { c in
+            Button(c.button, role: .destructive) { c.action() }
+            Button("Cancel", role: .cancel) {}
+        } message: { c in
+            Text(c.message)
+        }
     }
 }
 
@@ -205,3 +209,24 @@ struct Banner: View {
 /// the alias picks the plain property wrapper so the app builds with the
 /// Command Line Tools alone.
 typealias ViewState<Value> = SwiftUI.State<Value>
+
+/// Reports the NSWindow hosting a SwiftUI view.
+struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    final class Probe: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let v = Probe()
+        v.onWindow = onWindow
+        return v
+    }
+
+    func updateNSView(_ v: Probe, context: Context) {}
+}

@@ -65,8 +65,7 @@ struct MenuBarView: View {
             .padding(.vertical, 4)
         }
         .frame(width: 300)
-        .onAppear { model.setMenuVisible(true) }
-        .onDisappear { model.setMenuVisible(false) }
+        .background(WindowReader { model.menuWindow = $0 })
     }
 
     private var stateText: String {

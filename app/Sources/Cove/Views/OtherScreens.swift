@@ -30,20 +30,25 @@ struct ImagesScreen: View {
         }
         .contextMenu(forSelectionType: ImageSummary.ID.self) { ids in
             Button("Delete", role: .destructive) {
-                for id in ids { model.perform(id) { try await $0.removeImage(id) } }
+                model.confirm("Delete \(ids.count == 1 ? "this image" : "\(ids.count) images")?", "Images used by a container can't be deleted.", button: "Delete") {
+                    for id in ids { model.perform(id) { try await $0.removeImage(id) } }
+                }
             }
         }
         .searchable(text: $filter, placement: .toolbar, prompt: "Filter images")
         .toolbar {
             ToolbarItem {
                 Button {
-                    for id in selection { model.perform(id) { try await $0.removeImage(id) } }
-                    selection = []
+                    let ids = selection
+                    model.confirm("Delete \(ids.count == 1 ? "this image" : "\(ids.count) images")?", "Images used by a container can't be deleted.", button: "Delete") {
+                        for id in ids { model.perform(id) { try await $0.removeImage(id) } }
+                        selection = []
+                    }
                 } label: { Label("Delete", systemImage: "trash") }
                     .disabled(selection.isEmpty)
             }
             ToolbarItem {
-                Button { model.prune() } label: { Label("Clean Up", systemImage: "sparkles") }
+                Button { model.confirmPrune() } label: { Label("Clean Up", systemImage: "sparkles") }
                     .help("Remove stopped containers, dangling images and unused volumes")
             }
         }
@@ -76,14 +81,19 @@ struct VolumesScreen: View {
         }
         .contextMenu(forSelectionType: Volume.ID.self) { ids in
             Button("Delete", role: .destructive) {
-                for id in ids { model.perform(id) { try await $0.removeVolume(id) } }
+                model.confirm("Delete \(ids.count == 1 ? "this volume" : "\(ids.count) volumes")?", "The data in it is gone for good.", button: "Delete") {
+                    for id in ids { model.perform(id) { try await $0.removeVolume(id) } }
+                }
             }
         }
         .toolbar {
             ToolbarItem {
                 Button {
-                    for id in selection { model.perform(id) { try await $0.removeVolume(id) } }
-                    selection = []
+                    let ids = selection
+                    model.confirm("Delete \(ids.count == 1 ? "this volume" : "\(ids.count) volumes")?", "The data in it is gone for good.", button: "Delete") {
+                        for id in ids { model.perform(id) { try await $0.removeVolume(id) } }
+                        selection = []
+                    }
                 } label: { Label("Delete", systemImage: "trash") }
                     .disabled(selection.isEmpty)
             }
@@ -119,7 +129,7 @@ struct EngineScreen: View {
                     MemoryBar(resident: s.guestResident, ceiling: s.guestRAM)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
                         Metric(title: "Returned to macOS", value: Fmt.mib(s.returned), caption: "freed guest memory, since start")
-                        Metric(title: "CPU time", value: String(format: "%.1f s", s.cpuSeconds), caption: "total, all vCPUs")
+                        Metric(title: "CPU time", value: "\(s.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) s", caption: "total, all vCPUs")
                         Metric(title: "Uptime", value: Fmt.duration(s.uptime), caption: "booted in \(s.bootMs) ms")
                         Metric(title: "Published ports", value: "\(s.ports.count)", caption: s.ports.prefix(2).joined(separator: ", "))
                     }

@@ -59,6 +59,13 @@ final class UnixHTTP: @unchecked Sendable {
             if fd >= 0 { shutdown(fd, SHUT_RDWR) }
             lock.unlock()
         }
+        /// Forget the fd before it is closed, so a late cancel() can't shut
+        /// down an unrelated socket that reused the number.
+        fileprivate func detach() {
+            lock.lock()
+            fd = -1
+            lock.unlock()
+        }
         fileprivate func attach(_ fd: Int32) -> Bool {
             lock.lock()
             defer { lock.unlock() }
@@ -82,7 +89,10 @@ final class UnixHTTP: @unchecked Sendable {
             var endError: Error?
             do {
                 let fd = try self.connect(timeout: 10)
-                defer { close(fd) }
+                defer {
+                    handle.detach()
+                    close(fd)
+                }
                 guard handle.attach(fd) else { onEnd(nil); return }
                 // streams stay open indefinitely: no receive timeout
                 var tv = timeval(tv_sec: 0, tv_usec: 0)

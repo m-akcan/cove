@@ -28,14 +28,15 @@ state and running containers. The app talks only to Cove's own socket and
 never changes your docker context. Quitting the app leaves the engine
 running.
 
-Idle cost, measured on an M-series Mac with the engine at 2 GB and two
-compose containers running:
+Idle cost, measured in one engine session at 2 GB with two compose
+containers (nginx, redis) running. Each figure is two 60 s samples; sample
+noise is about ±0.15 s.
 
 | | app CPU / min | engine CPU / min | app memory |
 |---|---|---|---|
-| no app | — | 0.39–0.54 s | — |
-| window in front | 0.42 s | 0.71 s | 41–52 MB |
-| app in background | 0.00 s | 0.54 s (baseline) | |
+| no app | — | 0.74–0.78 s | — |
+| window in front | 0.05 s | 0.87–0.88 s | 37–52 MB |
+| app in background | 0.00 s | 0.59–0.61 s | |
 
 The container list follows the Docker events stream, with no timers.
 Engine numbers are polled only while a window or the menu is visible.

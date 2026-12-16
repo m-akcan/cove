@@ -171,7 +171,7 @@ struct ContainerDetail: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.regular)
                     }
-                    HeaderButton("trash", "Delete container") { model.perform(container.id) { try await $0.removeContainer(container.id) } }
+                    HeaderButton("trash", "Delete container") { model.deleteContainer(container) }
                 }
                 .fixedSize()
                 .disabled(model.busy.contains(container.id))
@@ -285,7 +285,7 @@ struct StatsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 12) {
-                        StatTile(title: "CPU", value: String(format: "%.1f%%", last.cpuPercent), values: store.samples.map(\.cpuPercent))
+                        StatTile(title: "CPU", value: "\(last.cpuPercent.formatted(.number.precision(.fractionLength(1))))%", values: store.samples.map(\.cpuPercent))
                         StatTile(title: "Memory", value: Fmt.bytes(last.memUsage),
                                  caption: last.memLimit > 0 ? "of \(Fmt.bytes(last.memLimit))" : nil,
                                  values: store.samples.map { Double($0.memUsage) })

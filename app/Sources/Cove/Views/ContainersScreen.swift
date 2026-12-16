@@ -20,7 +20,7 @@ struct ContainersScreen: View {
         .searchable(text: $model.search, placement: .toolbar, prompt: "Filter containers")
         .toolbar {
             ToolbarItem {
-                Button { model.prune() } label: { Label("Clean Up", systemImage: "sparkles") }
+                Button { model.confirmPrune() } label: { Label("Clean Up", systemImage: "sparkles") }
                     .help("Remove stopped containers, dangling images and unused volumes")
                     .disabled(model.busy.contains("prune"))
             }
@@ -143,7 +143,7 @@ struct RowActions: View {
             } else {
                 IconButton("play.fill", help: "Start") { model.perform(container.id) { try await $0.start(container.id) } }
             }
-            IconButton("trash", help: "Delete") { model.perform(container.id) { try await $0.removeContainer(container.id) } }
+            IconButton("trash", help: "Delete") { model.deleteContainer(container) }
         }
         .disabled(model.busy.contains(container.id))
     }
@@ -169,7 +169,7 @@ struct ContainerMenu: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(container.id, forType: .string)
         }
-        Button("Delete", role: .destructive) { model.perform(container.id) { try await $0.removeContainer(container.id) } }
+        Button("Delete", role: .destructive) { model.deleteContainer(container) }
     }
 }
 
