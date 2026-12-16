@@ -129,7 +129,12 @@ fn resolve(name: &str, family: i32) -> Result<Vec<IpAddr>, bool> {
                 out.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(sa.sin_addr.s_addr))));
             } else if ai.ai_family == libc::AF_INET6 {
                 let sa = &*(ai.ai_addr as *const libc::sockaddr_in6);
-                out.push(IpAddr::V6(sa.sin6_addr.s6_addr.into()));
+                let a = std::net::Ipv6Addr::from(sa.sin6_addr.s6_addr);
+                // without IPv6, macOS answers AAAA lookups with IPv4-mapped
+                // addresses (::ffff:a.b.c.d); those aren't IPv6 addresses
+                if a.to_ipv4_mapped().is_none() {
+                    out.push(IpAddr::V6(a));
+                }
             }
         }
         p = ai.ai_next;
