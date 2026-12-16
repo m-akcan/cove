@@ -174,7 +174,9 @@ fn exec(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let _ = writeln!(s, "{cmd}");
+    // The agent reads one line: send multi-line scripts base64-encoded.
+    let line = if cmd.contains('\n') { format!("eval \"$(echo {} | base64 -d)\"", base64(cmd.as_bytes())) } else { cmd };
+    let _ = writeln!(s, "{line}");
     let mut out = Vec::new();
     let _ = s.read_to_end(&mut out);
     let text = String::from_utf8_lossy(&out);
@@ -184,6 +186,18 @@ fn exec(args: &[String]) {
     };
     print!("{body}");
     std::process::exit(code);
+}
+
+fn base64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            o.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    o
 }
 
 fn main() {

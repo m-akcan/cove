@@ -198,7 +198,19 @@ fn reclaim(force: bool) {
             sys::write_file("/sys/fs/cgroup/memory.reclaim", &format!("{amount} swappiness=0"));
         }
         sys::write_file("/proc/sys/vm/compact_memory", "1");
+    } else if fragmented_free() > 32 << 20 {
+        // Free memory left in pieces smaller than the reporting size can't be
+        // handed back; compaction joins it into reportable blocks.
+        sys::write_file("/proc/sys/vm/compact_memory", "1");
     }
+}
+
+/// Free bytes in blocks below the free-page-reporting order (5 = 128 KiB).
+fn fragmented_free() -> u64 {
+    let Ok(s) = std::fs::read_to_string("/proc/buddyinfo") else { return 0 };
+    s.lines()
+        .flat_map(|l| l.split_whitespace().skip(4).take(5).enumerate().map(|(o, n)| n.parse::<u64>().unwrap_or(0) * (4096 << o)))
+        .sum()
 }
 
 fn cpu_idle() -> bool {

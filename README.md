@@ -50,27 +50,32 @@ own 7 containers, so its idle figures are not a baseline and are left out.
 
 | | Cove |
 |---|---|
-| Cold start to `docker` ready | 0.6–0.75 s |
+| Cold start to `docker` ready | 0.3 s (0.77 s before the HZ=1000 kernel) |
 | Idle memory (Activity Monitor / `phys_footprint`, Docker running, 0 containers) | ~236 MiB at `--memory 2048`, ~343 MiB at the default 4096 |
 | Idle CPU | ~0.5% of one core (0.3–0.45 s per minute) |
 | Data disk on the Mac after boot plus 2 image pulls | 250 MiB (sparse, TRIM-backed) |
 
 `make bench ENGINE=cove|orbstack` (`bench/run.sh`) reports medians and
-throughput; each figure below covers two runs.
+throughput. OrbStack figures cover two runs. Cove figures are from one fresh
+engine run after the HZ=1000 kernel; the `docker run` range also includes a
+12-run median.
 
 | | Cove | OrbStack |
 |---|---|---|
-| `docker run --rm alpine true` | 288–308 ms | 274–278 ms |
-| Bind mount, 512 MB write | 950–980 MB/s | 890–1000 MB/s |
-| Bind mount, 512 MB read | 1300–1800 MB/s | 1150–1280 MB/s |
+| `docker run --rm alpine true` | 109–122 ms | 274–278 ms |
+| Bind mount, 512 MB write | 1310 MB/s | 890–1000 MB/s |
+| Bind mount, 512 MB read | 3850 MB/s | 1150–1280 MB/s |
 | Bind mount, create 2000 small files | 250–260 ms | 160 ms |
-| Bind mount, read 2000 small files | 89 ms | 50–59 ms |
+| Bind mount, read 2000 small files | 70 ms | 50–59 ms |
 | Bind mount, `rm -rf` 2000 files | 169 ms | 90 ms |
-| Container disk write, 512 MB | 890–940 MB/s | 680–950 MB/s |
+| Container disk write, 512 MB | 1270 MB/s | 680–950 MB/s |
 | Published port, sequential HTTP (curl from macOS) | 5.7–5.8 ms/req | 6.4–6.5 ms/req |
 
-Cove is at parity or ahead on bulk I/O and networking, and behind on
-small-file metadata over bind mounts. Docker Desktop and Colima were not
+Cove is ahead on container start, bulk I/O and networking, and behind on
+small-file metadata over bind mounts.
+
+After a burst (the benchmark above), the engine's memory settles to 310 MiB
+within 4 minutes; before the free-memory changes it held 441 MiB. Docker Desktop and Colima were not
 measured.
 
 ## Architecture

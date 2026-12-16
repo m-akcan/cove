@@ -448,7 +448,8 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     };
     let cmdline = format!(
         "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/cove-agent quiet loglevel=4 \
-         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1"
+         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1 \
+         page_reporting.page_reporting_order=5"
     );
     let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
     *shared.mem.lock().unwrap() = Some(vm.memory());
@@ -522,6 +523,15 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
             let mut wait = every;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(wait));
+                // Buffers that grew during a burst (virtio-fs, vsock) stay in
+                // malloc's free lists and go cold; hand those pages back.
+                unsafe extern "C" {
+                    fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+                }
+                let relieved = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                if relieved > 0 {
+                    log::debug!("malloc pressure relief: {} KiB", relieved >> 10);
+                }
                 let (before, compressed) = footprint_and_compressed();
                 // pages macOS compressed are charged but not resident: not ours to trim
                 if before < m.resident_bytes() + compressed + threshold {
