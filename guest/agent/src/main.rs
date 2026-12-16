@@ -9,6 +9,7 @@ mod docker;
 mod k8s;
 mod net;
 mod sys;
+mod tun;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};

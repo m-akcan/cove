@@ -19,12 +19,14 @@ use vmm::virtio::rng::Rng;
 use vmm::virtio::vsock::{Vsock, VsockBackend, VsockHandle};
 use vmm::{Vm, VmConfig};
 
-use crate::{dns, k8s, paths};
+use crate::{dns, k8s, paths, relay};
 
 const GUEST_CID: u64 = 3;
 const PORT_CONTROL: u32 = 1;
 const PORT_TCP: u32 = 2;
 const PORT_DNS: u32 = 3;
+const PORT_UDP: u32 = 4;
+const PORT_ICMP: u32 = 5;
 const GUEST_PORT_DOCKER: u32 = 2375;
 const GUEST_PORT_FORWARD: u32 = 2376;
 
@@ -105,7 +107,7 @@ struct Backend {
 
 impl VsockBackend for Backend {
     fn wants_header(&self, port: u32) -> bool {
-        port == PORT_TCP
+        matches!(port, PORT_TCP | PORT_UDP | PORT_ICMP)
     }
 
     fn connect(&self, port: u32, header: Option<String>) -> io::Result<OwnedFd> {
@@ -133,6 +135,14 @@ impl VsockBackend for Backend {
                 let _ = s.set_nodelay(true);
                 self.shared.tcp_conns.fetch_add(1, Ordering::Relaxed);
                 Ok(s.into())
+            }
+            PORT_UDP => {
+                let h = header.unwrap_or_default();
+                relay::udp(h.strip_prefix("udp ").ok_or_else(|| io::Error::other("bad header"))?)
+            }
+            PORT_ICMP => {
+                let h = header.unwrap_or_default();
+                relay::icmp(h.strip_prefix("icmp ").ok_or_else(|| io::Error::other("bad header"))?)
             }
             _ => Err(io::Error::new(io::ErrorKind::ConnectionRefused, "no such service")),
         }
@@ -248,6 +258,8 @@ fn k8s_on(shared: Arc<Shared>) {
 fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
     let kq = shared.ports_kq.clone();
     let mut active: HashMap<(String, u16, String), Vec<TcpListener>> = HashMap::new();
+    let mut udp_active: HashMap<(String, u16, String), Vec<relay::UdpForward>> = HashMap::new();
+    const UDP_TAG: usize = 1 << 41;
     let mut evs = [empty_event(); 32];
     let mut last = BTreeSet::new();
     loop {
@@ -266,15 +278,36 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
                 }
                 keep
             });
-            for k in want.iter() {
-                if active.contains_key(k) || k.2 != "tcp" {
-                    continue;
+            udp_active.retain(|k, fs| {
+                let keep = want.contains(k);
+                if !keep {
+                    for f in fs.iter() {
+                        kq.delete_fd(f.fd());
+                    }
+                    log::info!("port forward removed: {}:{}/udp", k.0, k.1);
                 }
+                keep
+            });
+            for k in want.iter() {
                 let binds: Vec<String> = if k.0 == "127.0.0.1" {
                     vec![format!("127.0.0.1:{}", k.1), format!("[::1]:{}", k.1)]
                 } else {
                     vec![format!("0.0.0.0:{}", k.1), format!("[::]:{}", k.1)]
                 };
+                if k.2 == "udp" && !udp_active.contains_key(k) {
+                    let fs: Vec<relay::UdpForward> = binds
+                        .iter()
+                        .filter_map(|b| relay::UdpForward::bind(b, k.1).map_err(|e| log::warn!("port forward {b}/udp: {e}")).ok())
+                        .collect();
+                    for f in &fs {
+                        let _ = kq.add_read(f.fd(), f.fd() as usize | UDP_TAG);
+                    }
+                    log::info!("port forward added: {}:{}/udp ({} sockets)", k.0, k.1, fs.len());
+                    udp_active.insert(k.clone(), fs);
+                }
+                if active.contains_key(k) || k.2 != "tcp" {
+                    continue;
+                }
                 let is_api = k.0 == "127.0.0.1" && k.1 == k8s::API_PORT;
                 let ls = if is_api {
                     // something else (another Kubernetes, often) may hold 6443;
@@ -299,6 +332,13 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
         let n = kq.wait(&mut evs, None).unwrap_or(0);
         for ev in &evs[..n] {
             let ud = ev.udata as usize;
+            if ud & UDP_TAG != 0 {
+                let fd = (ud & !UDP_TAG) as i32;
+                for f in udp_active.values_mut().flatten().filter(|f| f.fd() == fd) {
+                    f.on_readable(&|s, header| vsock.connect_to_guest(GUEST_PORT_FORWARD, s, header));
+                }
+                continue;
+            }
             if ud & (1 << 40) == 0 {
                 continue;
             }
