@@ -1,4 +1,4 @@
-//! Tiny stderr logger (no extra dependencies). Level from SKIFF_LOG.
+//! Tiny stderr logger (no extra dependencies). Level from COVE_LOG.
 
 use std::io::Write;
 
@@ -26,7 +26,7 @@ impl log::Log for Logger {
 }
 
 pub fn init() {
-    let lvl = match std::env::var("SKIFF_LOG").as_deref() {
+    let lvl = match std::env::var("COVE_LOG").as_deref() {
         Ok("trace") => log::LevelFilter::Trace,
         Ok("debug") => log::LevelFilter::Debug,
         Ok("warn") => log::LevelFilter::Warn,

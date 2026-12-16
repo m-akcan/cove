@@ -1,6 +1,6 @@
 //! Minimal bindings to Apple's Hypervisor.framework for arm64 hosts.
 //!
-//! Only what Skiff needs is bound: VM + memory mapping, vCPUs, system
+//! Only what Cove needs is bound: VM + memory mapping, vCPUs, system
 //! registers, the vtimer, and the in-kernel GICv3 (macOS 15+). With the
 //! in-kernel GIC, WFI is handled inside the kernel, so idle vCPUs cost no
 //! userspace CPU at all.

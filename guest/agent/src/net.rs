@@ -27,7 +27,7 @@ pub fn setup() {
     sys::run("/sbin/ip", &["link", "set", "eth0", "up"]);
     sys::run("/sbin/ip", &["route", "add", "default", "via", GW, "dev", "eth0"]);
     let rules = format!(
-        r#"table ip skiff {{
+        r#"table ip cove {{
   chain prerouting {{
     type nat hook prerouting priority dstnat - 10; policy accept;
     fib daddr type local return
@@ -43,8 +43,8 @@ pub fn setup() {
 }}
 "#
     );
-    sys::write_file("/run/skiff.nft", &rules);
-    sys::run("/usr/sbin/nft", &["-f", "/run/skiff.nft"]);
+    sys::write_file("/run/cove.nft", &rules);
+    sys::run("/usr/sbin/nft", &["-f", "/run/cove.nft"]);
     sys::write_file("/etc/resolv.conf", &format!("nameserver {GW}\noptions ndots:0 timeout:5 attempts:2\n"));
 
     std::thread::spawn(tcp_proxy);

@@ -288,11 +288,14 @@ fn set_nonblocking(fd: RawFd) {
 impl Muxer {
     fn run(&mut self) {
         let mut evs = [empty_event(); 64];
+        let mem = self.mem.clone();
         loop {
+            let gate = mem.enter();
             self.process_cmds();
             self.process_tx();
             self.pump_rx();
             self.flush_irq();
+            drop(gate);
             let n = match self.kq.wait(&mut evs, None) {
                 Ok(n) => n,
                 Err(e) => {
@@ -300,6 +303,7 @@ impl Muxer {
                     return;
                 }
             };
+            let gate = mem.enter();
             for ev in &evs[..n] {
                 let ud = ev.udata as usize;
                 if ud & FD_TAG != 0 {
@@ -307,6 +311,7 @@ impl Muxer {
                     self.fd_event(fd, ev.filter, ev.flags);
                 }
             }
+            drop(gate);
         }
     }
 

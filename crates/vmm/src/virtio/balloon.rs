@@ -63,6 +63,7 @@ impl VirtioDevice for Balloon {
         std::thread::Builder::new().name("balloon".into()).spawn(move || {
             let mut evs = [empty_event(); 4];
             loop {
+                let gate = mem.enter();
                 let mut used = false;
                 loop {
                     while let Some(chain) = rq.pop(&mem) {
@@ -85,6 +86,7 @@ impl VirtioDevice for Balloon {
                 if used && rq.needs_notification(&mem) {
                     irq.raise(VIRTIO_INT_USED);
                 }
+                drop(gate);
                 if kq.wait(&mut evs, None).is_err() {
                     break;
                 }

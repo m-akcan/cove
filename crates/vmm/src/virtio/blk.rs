@@ -100,8 +100,11 @@ impl VirtioDevice for Blk {
         let mut w = Worker { file, mem: ctx.mem, q, irq: ctx.irq, id: self.id.clone(), read_only: self.read_only };
         std::thread::Builder::new().name(format!("blk-{}", self.id)).spawn(move || {
             let mut evs = [empty_event(); 4];
+            let mem = w.mem.clone();
             loop {
+                let gate = mem.enter();
                 w.process();
+                drop(gate);
                 if kq.wait(&mut evs, None).is_err() {
                     break;
                 }

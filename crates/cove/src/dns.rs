@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub const HOST_ALIAS_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 252, 254);
-const HOST_NAMES: &[&str] = &["host.docker.internal", "gateway.docker.internal", "host.skiff.internal"];
+const HOST_NAMES: &[&str] = &["host.docker.internal", "gateway.docker.internal", "host.cove.internal"];
 
 /// Serve one vsock stream of length-prefixed DNS messages.
 pub fn serve(mut s: UnixStream) {

@@ -40,7 +40,7 @@ pub fn write_file(path: &str, s: &str) {
 
 pub fn log(msg: &str) {
     // the console is the VMM's UART; keep it short
-    let _ = writeln!(io::stderr(), "skiff-agent: {msg}");
+    let _ = writeln!(io::stderr(), "cove-agent: {msg}");
 }
 
 pub fn run(cmd: &str, args: &[&str]) -> bool {

@@ -1,12 +1,12 @@
 [package]
-name = "skiff"
-description = "Skiff: a tiny, fast, free Docker engine for macOS"
+name = "cove"
+description = "Cove: a tiny, fast, free Docker engine for macOS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "skiff"
+name = "cove"
 path = "src/main.rs"
 
 [dependencies]

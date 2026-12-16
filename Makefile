@@ -1,13 +1,13 @@
-# Skiff build. `make` builds and signs the host binary.
+# Cove build. `make` builds and signs the host binary.
 PROFILE ?= release
 CARGO_FLAGS := $(if $(filter release,$(PROFILE)),--release,)
-BIN := target/$(PROFILE)/skiff
+BIN := target/$(PROFILE)/cove
 
 .PHONY: all build sign kernel rootfs agent guest clean bench
 all: build sign
 
 build:
-	cargo build $(CARGO_FLAGS) -p skiff
+	cargo build $(CARGO_FLAGS) -p cove
 
 sign:
 	codesign -f -s - --entitlements entitlements.plist $(BIN)

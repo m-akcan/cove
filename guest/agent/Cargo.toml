@@ -1,6 +1,6 @@
 [package]
-name = "skiff-agent"
-description = "Skiff guest init + agent (PID 1 inside the Skiff VM)"
+name = "cove-agent"
+description = "Cove guest init + agent (PID 1 inside the Cove VM)"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0 OR MIT"

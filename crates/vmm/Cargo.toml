@@ -1,6 +1,6 @@
 [package]
 name = "vmm"
-description = "Skiff's virtual machine monitor: Hypervisor.framework + in-kernel GIC + virtio-mmio"
+description = "Cove's virtual machine monitor: Hypervisor.framework + in-kernel GIC + virtio-mmio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

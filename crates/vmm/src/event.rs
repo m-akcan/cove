@@ -1,4 +1,4 @@
-//! Thin kqueue wrapper: the only event mechanism in Skiff. Device workers
+//! Thin kqueue wrapper: the only event mechanism in Cove. Device workers
 //! block in `kevent` until there is work; nothing ever polls on a timer.
 
 use std::io;

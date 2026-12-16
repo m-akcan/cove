@@ -1,4 +1,4 @@
-//! `skiff daemon`: the VM plus every host-side service, in one process.
+//! `cove daemon`: the VM plus every host-side service, in one process.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Write};
@@ -49,7 +49,9 @@ struct Shared {
     stats_waiters: Mutex<Vec<std::sync::mpsc::Sender<Value>>>,
     balloon: Arc<BalloonStats>,
     mem: Mutex<Option<Arc<vmm::memory::GuestMemory>>>,
+    fs: Mutex<Option<Arc<FsShare>>>,
     tcp_conns: AtomicU64,
+    trims: AtomicU64,
     ports_kq: Arc<Kqueue>,
 }
 
@@ -242,7 +244,35 @@ fn docker_sock_listener(vsock: VsockHandle) -> io::Result<()> {
     Ok(())
 }
 
-/// Process-wide resource usage for `skiff status`.
+/// virtio-fs caches host fds and every forwarded connection is an fd: lift
+/// the default 256-fd soft limit.
+fn raise_nofile() {
+    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) };
+    rl.rlim_cur = rl.rlim_max.min(10240); // OPEN_MAX
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rl) };
+}
+
+/// Raw task_vm_info ledger fields (debugging memory accounting).
+pub fn vm_ledger() -> Value {
+    unsafe extern "C" {
+        fn mach_task_self() -> u32;
+        fn task_info(task: u32, flavor: u32, info: *mut u8, count: *mut u32) -> i32;
+    }
+    let mut d = [0u8; 512];
+    let mut count: u32 = 128;
+    unsafe { task_info(mach_task_self(), 22, d.as_mut_ptr(), &mut count) };
+    let f = |o: usize| u64::from_ne_bytes(d[o..o + 8].try_into().unwrap()) >> 20;
+    json!({
+        "resident_mib": f(16), "device_mib": f(32), "internal_mib": f(48), "external_mib": f(64),
+        "reusable_mib": f(80), "compressed_mib": f(120), "phys_footprint_mib": f(144),
+        "purgeable_nonvolatile_mib": f(176),
+        "tag_network_mib": f(208), "tag_media_mib": f(240), "tag_graphics_mib": f(272), "tag_neural_mib": f(304),
+        "count": count,
+    })
+}
+
+/// Process-wide resource usage for `cove status`.
 pub fn self_usage() -> (u64, f64) {
     #[repr(C)]
     struct TaskVmInfo {
@@ -266,7 +296,7 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
     let p = paths::control_sock();
     let _ = std::fs::remove_file(&p);
     let l = UnixListener::bind(&p)?;
-    std::thread::Builder::new().name("skiff.sock".into()).spawn(move || {
+    std::thread::Builder::new().name("cove.sock".into()).spawn(move || {
         for s in l.incoming().flatten() {
             let shared = shared.clone();
             let stop = stop.clone();
@@ -277,6 +307,16 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                     return;
                 }
                 let reply = match line.trim() {
+                    "ledger" => {
+                        let mut v = vm_ledger();
+                        if let Some(m) = shared.mem.lock().unwrap().as_ref() {
+                            v["guest_resident_mib"] = json!(m.resident_bytes() >> 20);
+                        }
+                        if let Some(f) = shared.fs.lock().unwrap().as_ref() {
+                            v["fs_ops"] = json!(f.op_histogram().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+                        }
+                        v
+                    }
                     "status" => {
                         let st = shared.status.lock().unwrap();
                         let (fp, cpu) = self_usage();
@@ -288,6 +328,7 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                             "footprint_bytes": fp,
                             "cpu_seconds": cpu,
                             "returned_bytes": shared.balloon.reported_bytes.load(Ordering::Relaxed),
+                            "guest_resident_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.resident_bytes()).unwrap_or(0),
                             "ports": st.ports.iter().map(|p| format!("{}:{}/{}", p.0, p.1, p.2)).collect::<Vec<_>>(),
                             "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
                             "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
@@ -339,6 +380,7 @@ fn ensure_disk(path: &Path, gb: u64) -> io::Result<()> {
 }
 
 pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
+    raise_nofile();
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     std::fs::create_dir_all(paths::run_dir())?;
     std::fs::create_dir_all(paths::log_dir())?;
@@ -360,7 +402,9 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         stats_waiters: Mutex::new(Vec::new()),
         balloon: balloon_stats,
         mem: Mutex::new(None),
+        fs: Mutex::new(None),
         tcp_conns: AtomicU64::new(0),
+        trims: AtomicU64::new(0),
         ports_kq: {
             let kq = Kqueue::new()?;
             kq.add_user(1)?;
@@ -374,18 +418,21 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         Box::new(std::fs::File::create(paths::log_dir().join("console.log"))?)
     };
     let cmdline = format!(
-        "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/skiff-agent quiet loglevel=4 \
-         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise"
+        "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/cove-agent quiet loglevel=4 \
+         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1"
     );
     let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
     *shared.mem.lock().unwrap() = Some(vm.memory());
-    vm.add_virtio(Box::new(Blk::open(&rootfs, true, "skiff-root")?));
-    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "skiff-data")?));
+    vm.add_virtio(Box::new(Blk::open(&rootfs, true, "cove-root")?));
+    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "cove-data")?));
     let (vsock, handle) = Vsock::new(GUEST_CID, Arc::new(Backend { shared: shared.clone() }));
     vm.add_virtio(Box::new(vsock));
-    vm.add_virtio(Box::new(balloon));
+    if std::env::var_os("COVE_NO_BALLOON").is_none() {
+        vm.add_virtio(Box::new(balloon));
+    }
     vm.add_virtio(Box::new(Rng::default()));
     let share = Arc::new(FsShare::new("/", &["Users", "Volumes", "private"])?);
+    *shared.fs.lock().unwrap() = Some(share.clone());
     vm.add_virtio(Box::new(Fs::new("mac", share, 4)));
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -433,6 +480,38 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         opts.mem_mb,
         assets.display()
     );
+    // Guest pages touched by both the guest and virtio DMA are charged twice
+    // to our footprint; drop the host-side half when it's worth it.
+    {
+        let trimmer = vm.trimmer();
+        let m = vm.memory();
+        let stats = shared.clone();
+        // COVE_TRIM_SECS: test knob (e.g. 1 = stress the trim path)
+        let every: u64 = std::env::var("COVE_TRIM_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+        let threshold: u64 = if every < 30 { 0 } else { 96 << 20 };
+        std::thread::Builder::new().name("trim".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(every));
+            let before = self_usage().0;
+            if before < m.resident_bytes() + threshold {
+                continue;
+            }
+            let t = Instant::now();
+            let ok = trimmer.trim();
+            let after = self_usage().0;
+            stats.trims.fetch_add(1, Ordering::Relaxed);
+            log::debug!("trim ok={ok} {} -> {} MiB in {:?}", before >> 20, after >> 20, t.elapsed());
+        })?;
+    }
+    if std::env::var_os("COVE_TRACE_MEM").is_some() {
+        let m = vm.memory();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                log::info!("mem @{:>4}ms: footprint {} MiB, guest resident {} MiB", t.elapsed().as_millis(), self_usage().0 >> 20, m.resident_bytes() >> 20);
+            }
+        });
+    }
     let exit = vm.run(&kernel)?;
     log::info!("VM exited: {exit:?}");
     let _ = std::fs::remove_file(paths::docker_sock());

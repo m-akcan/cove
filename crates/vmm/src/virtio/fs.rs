@@ -29,6 +29,9 @@ const ENTRY_TIMEOUT_S: u64 = 1;
 const ATTR_TIMEOUT_S: u64 = 1;
 const MAX_WRITE: u32 = 1 << 20;
 const MAX_PAGES: u16 = 256;
+const FOPEN_KEEP_CACHE: u32 = 1 << 1;
+const FOPEN_NOFLUSH: u32 = 1 << 5;
+const FD_CACHE: usize = 1024;
 
 // opcodes
 const LOOKUP: u32 = 1;
@@ -110,7 +113,7 @@ struct Node {
 }
 
 enum Handle {
-    File(OwnedFd),
+    File(Arc<OwnedFd>),
     Dir(Vec<(u64, u32, Vec<u8>)>), // (ino, type, name)
 }
 
@@ -123,10 +126,24 @@ pub struct FsShare {
     next_node: AtomicU64,
     handles: RwLock<HashMap<u64, Arc<Handle>>>,
     next_fh: AtomicU64,
+    /// FUSE "no open" mode: the guest sends no OPEN/RELEASE for files, so
+    /// READ/WRITE arrive without a handle and use these cached host fds.
+    no_open: std::sync::atomic::AtomicBool,
+    fds: Mutex<HashMap<(u64, bool), Arc<OwnedFd>>>,
+    /// fds of files unlinked/replaced while the guest still holds the inode
+    /// (open-then-unlink); never evicted, dropped on FORGET.
+    pinned: Mutex<HashMap<u64, Arc<OwnedFd>>>,
     pub ops: AtomicU64,
+    pub op_counts: [AtomicU64; 64],
 }
 
 impl FsShare {
+    /// Request counts by FUSE opcode name (for `cove stats`).
+    pub fn op_histogram(&self) -> Vec<(&'static str, u64)> {
+        const NAMES: [(u32, &str); 24] = [(1, "lookup"), (2, "forget"), (3, "getattr"), (4, "setattr"), (5, "readlink"), (6, "symlink"), (9, "mkdir"), (10, "unlink"), (11, "rmdir"), (12, "rename"), (14, "open"), (15, "read"), (16, "write"), (17, "statfs"), (18, "release"), (20, "fsync"), (25, "flush"), (27, "opendir"), (28, "readdir"), (29, "releasedir"), (35, "create"), (42, "batch_forget"), (44, "readdirplus"), (45, "rename2")];
+        NAMES.iter().map(|&(o, n)| (n, self.op_counts[o as usize].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect()
+    }
+
     /// Share `root`; if `allow_top` is non-empty only those names are
     /// visible directly under the root.
     pub fn new(root: &str, allow_top: &[&str]) -> io::Result<Self> {
@@ -144,7 +161,11 @@ impl FsShare {
             next_node: AtomicU64::new(2),
             handles: RwLock::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
+            no_open: std::sync::atomic::AtomicBool::new(false),
+            fds: Mutex::new(HashMap::new()),
+            pinned: Mutex::new(HashMap::new()),
             ops: AtomicU64::new(0),
+            op_counts: [const { AtomicU64::new(0) }; 64],
         })
     }
 
@@ -210,6 +231,12 @@ impl FsShare {
             if let Some(node) = g.0.remove(&id) {
                 g.1.remove(&(node.dev, node.ino));
             }
+            drop(g);
+            let mut f = self.fds.lock().unwrap();
+            f.remove(&(id, false));
+            f.remove(&(id, true));
+            drop(f);
+            self.pinned.lock().unwrap().remove(&id);
         }
     }
 
@@ -217,6 +244,73 @@ impl FsShare {
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         self.handles.write().unwrap().insert(fh, Arc::new(h));
         fh
+    }
+
+    /// The host fd for READ/WRITE: the request's handle if it has one (files
+    /// made by CREATE), else a cached fd for the inode (no-open mode).
+    fn file_fd(&self, fh: u64, nodeid: u64, write: bool) -> Result<Arc<OwnedFd>, i32> {
+        if fh != 0 {
+            if let Ok(h) = self.handle(fh) {
+                return match &*h {
+                    Handle::File(fd) => Ok(fd.clone()),
+                    Handle::Dir(_) => Err(lerr::EISDIR),
+                };
+            }
+        }
+        if let Some(fd) = self.fds.lock().unwrap().get(&(nodeid, write)) {
+            return Ok(fd.clone());
+        }
+        if let Some(fd) = self.pinned.lock().unwrap().get(&nodeid) {
+            return Ok(fd.clone());
+        }
+        // (the inode may have been unlinked on the host side: the reopen
+        // below then fails with ENOENT, as a cache miss on Linux NFS would)
+        let p = cpath(&self.node_path(nodeid)?)?;
+        let flags = if write { libc::O_RDWR } else { libc::O_RDONLY };
+        let mut fd = unsafe { libc::open(p.as_ptr(), flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        if fd < 0 && write {
+            fd = unsafe { libc::open(p.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        }
+        if fd < 0 {
+            return Err(to_linux(&io::Error::last_os_error()));
+        }
+        let fd = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let mut cache = self.fds.lock().unwrap();
+        if cache.len() >= FD_CACHE {
+            cache.clear(); // in-flight users keep their Arc
+        }
+        cache.insert((nodeid, write), fd.clone());
+        Ok(fd)
+    }
+
+    /// In no-open mode the guest may hold an open file we never saw opened.
+    /// Before its name goes away, keep a host fd so reads/writes still work.
+    fn pin_before_unlink(&self, path: &str) {
+        if !self.no_open.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(st) = lstat(path) else { return };
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return;
+        }
+        let Some(id) = self.nodes.lock().unwrap().1.get(&(st.st_dev as u64, st.st_ino)).copied() else { return };
+        if self.pinned.lock().unwrap().len() >= FD_CACHE {
+            return; // bounded: FORGETs drain this quickly in practice
+        }
+        // a fresh read-write fd: a cached one may be write-only (from CREATE)
+        let c = match CString::new(path) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let mut raw = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        if raw < 0 {
+            raw = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        }
+        let fd = (raw >= 0).then(|| Arc::new(unsafe { OwnedFd::from_raw_fd(raw) }));
+        log::debug!("pin node {id} ({path}): {}", fd.is_some());
+        if let Some(fd) = fd {
+            self.pinned.lock().unwrap().insert(id, fd);
+        }
     }
 
     fn handle(&self, fh: u64) -> Result<Arc<Handle>, i32> {
@@ -307,9 +401,8 @@ fn open_flags(l: u32) -> i32 {
     if l & 0o1000 != 0 {
         f |= libc::O_TRUNC;
     }
-    if l & 0o2000 != 0 {
-        f |= libc::O_APPEND;
-    }
+    // O_APPEND is not passed through: the guest kernel computes the append
+    // offset itself and every WRITE carries an explicit position.
     f | libc::O_CLOEXEC | libc::O_NOFOLLOW
 }
 
@@ -337,12 +430,13 @@ impl FsShare {
         self.ops.fetch_add(1, Ordering::Relaxed);
         let opcode = u32_at(hdr, 4);
         let nodeid = u64_at(hdr, 16);
+        self.op_counts[(opcode as usize).min(63)].fetch_add(1, Ordering::Relaxed);
         let r: Result<Reply, i32> = (|| match opcode {
             INIT => {
                 let minor = u32_at(body, 4).min(41);
                 let flags_in = u32_at(body, 12) as u64 | ((u32_at(body, 16) as u64) << 32);
                 let want: u64 = (1 << 0)   // ASYNC_READ
-                    | (1 << 3)              // ATOMIC_O_TRUNC
+                    // no ATOMIC_O_TRUNC: in no-open mode O_TRUNC must arrive as SETATTR
                     | (1 << 5)              // BIG_WRITES
                     | (1 << 12)             // AUTO_INVAL_DATA
                     | (1 << 13)             // DO_READDIRPLUS
@@ -352,6 +446,8 @@ impl FsShare {
                     | (1 << 23)             // CACHE_SYMLINKS
                     | (1 << 30); // INIT_EXT
                 let flags = want & flags_in;
+                // kernel offers NO_OPEN_SUPPORT (bit 17): we answer OPEN with ENOSYS
+                self.no_open.store(flags_in & (1 << 17) != 0, Ordering::Relaxed);
                 let mut b = vec![0u8; 64];
                 let mut w = W(&mut b, 0);
                 w.u32(7);
@@ -370,8 +466,15 @@ impl FsShare {
             DESTROY => Ok(Reply::Data(Vec::new())),
             LOOKUP => {
                 let p = self.child_path(nodeid, cstr_at(body, 0))?;
-                let st = lstat(&p).map_err(|e| to_linux(&e))?;
-                Ok(Reply::Data(entry_out(self.intern(&st), &st)))
+                match lstat(&p) {
+                    Ok(st) => Ok(Reply::Data(entry_out(self.intern(&st), &st))),
+                    // negative entry (nodeid 0) lets the guest cache "does not exist"
+                    Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                        let zero: libc::stat = unsafe { std::mem::zeroed() };
+                        Ok(Reply::Data(entry_out(0, &zero)))
+                    }
+                    Err(e) => Err(to_linux(&e)),
+                }
             }
             FORGET => {
                 self.forget(nodeid, u64_at(body, 0));
@@ -432,6 +535,7 @@ impl FsShare {
             }
             UNLINK => {
                 let p = self.child_path(nodeid, cstr_at(body, 0))?;
+                self.pin_before_unlink(&p);
                 sys(unsafe { libc::unlink(cpath(&p)?.as_ptr()) })?;
                 Ok(Reply::Data(Vec::new()))
             }
@@ -461,6 +565,9 @@ impl FsShare {
                 unsafe extern "C" {
                     fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: u32) -> i32;
                 }
+                if mf & 0x4 == 0 {
+                    self.pin_before_unlink(to.to_str().unwrap_or_default());
+                }
                 sys(unsafe { renamex_np(from.as_ptr(), to.as_ptr(), mf) })?;
                 Ok(Reply::Data(Vec::new()))
             }
@@ -470,6 +577,7 @@ impl FsShare {
                 sys(unsafe { libc::link(old.as_ptr(), cpath(&p)?.as_ptr()) })?;
                 self.entry_for(&p)
             }
+            OPEN if self.no_open.load(Ordering::Relaxed) => Err(lerr::ENOSYS),
             OPEN => {
                 let flags = u32_at(body, 0);
                 let p = cpath(&self.node_path(nodeid)?)?;
@@ -477,8 +585,8 @@ impl FsShare {
                 if fd < 0 {
                     return Err(to_linux(&io::Error::last_os_error()));
                 }
-                let fh = self.add_handle(Handle::File(unsafe { OwnedFd::from_raw_fd(fd) }));
-                Ok(Reply::Data(open_out(fh, 2 /* FOPEN_KEEP_CACHE */)))
+                let fh = self.add_handle(Handle::File(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) })));
+                Ok(Reply::Data(open_out(fh, FOPEN_KEEP_CACHE | FOPEN_NOFLUSH)))
             }
             CREATE => {
                 let flags = u32_at(body, 0);
@@ -493,17 +601,34 @@ impl FsShare {
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
                 sys(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) })?;
                 let id = self.intern(&st);
-                let fh = self.add_handle(Handle::File(fd));
+                let fh = if self.no_open.load(Ordering::Relaxed) {
+                    // no-open mode: the kernel may never send RELEASE for this
+                    // handle, so park the fd in the bounded per-inode cache
+                    let fd = Arc::new(fd);
+                    let mut cache = self.fds.lock().unwrap();
+                    if cache.len() >= FD_CACHE {
+                        cache.clear();
+                    }
+                    let acc = flags & 3;
+                    if acc != 1 {
+                        cache.insert((id, false), fd.clone()); // O_RDONLY / O_RDWR
+                    }
+                    if acc != 0 {
+                        cache.insert((id, true), fd); // O_WRONLY / O_RDWR
+                    }
+                    0
+                } else {
+                    self.add_handle(Handle::File(Arc::new(fd)))
+                };
                 let mut b = entry_out(id, &st);
-                b.extend_from_slice(&open_out(fh, 0));
+                b.extend_from_slice(&open_out(fh, FOPEN_NOFLUSH));
                 Ok(Reply::Data(b))
             }
             READ => {
                 let fh = u64_at(body, 0);
                 let off = u64_at(body, 8) as i64;
                 let size = u32_at(body, 16) as usize;
-                let h = self.handle(fh)?;
-                let Handle::File(fd) = &*h else { return Err(lerr::EISDIR) };
+                let fd = self.file_fd(fh, nodeid, false)?;
                 let cap = chain.writable_len().saturating_sub(OUT_HDR).min(size);
                 let iov = chain.iovecs(mem, true, OUT_HDR, cap).map_err(|_| lerr::EIO)?;
                 let mut done = 0usize;
@@ -540,26 +665,33 @@ impl FsShare {
                 let fh = u64_at(body, 0);
                 let off = u64_at(body, 8) as i64;
                 let size = u32_at(body, 16) as usize;
-                let h = self.handle(fh)?;
-                let Handle::File(fd) = &*h else { return Err(lerr::EISDIR) };
-                let iov = chain.iovecs(mem, false, IN_HDR + 40, size).map_err(|_| lerr::EIO)?;
+                let fd = self.file_fd(fh, nodeid, true)?;
+                let mut iov = chain.iovecs(mem, false, IN_HDR + 40, size).map_err(|_| lerr::EIO)?;
                 let mut written = 0usize;
-                for v in iov {
-                    let mut p = 0usize;
-                    while p < v.iov_len {
-                        let r = unsafe { libc::pwrite(fd.as_raw_fd(), (v.iov_base as *const u8).add(p).cast(), v.iov_len - p, off + written as i64) };
-                        if r < 0 {
-                            let e = io::Error::last_os_error();
-                            if e.kind() == io::ErrorKind::Interrupted {
-                                continue;
-                            }
-                            if written > 0 {
-                                break;
-                            }
-                            return Err(to_linux(&e));
+                let mut idx = 0usize;
+                while idx < iov.len() {
+                    let r = unsafe { libc::pwritev(fd.as_raw_fd(), iov[idx..].as_ptr(), (iov.len() - idx).min(1024) as i32, off + written as i64) };
+                    if r < 0 {
+                        let e = io::Error::last_os_error();
+                        if e.kind() == io::ErrorKind::Interrupted {
+                            continue;
                         }
-                        p += r as usize;
-                        written += r as usize;
+                        if written > 0 {
+                            break; // short write: report what landed
+                        }
+                        return Err(to_linux(&e));
+                    }
+                    let mut r = r as usize;
+                    written += r;
+                    while r > 0 && idx < iov.len() {
+                        if r >= iov[idx].iov_len {
+                            r -= iov[idx].iov_len;
+                            idx += 1;
+                        } else {
+                            iov[idx].iov_base = unsafe { (iov[idx].iov_base as *mut u8).add(r) }.cast();
+                            iov[idx].iov_len -= r;
+                            r = 0;
+                        }
                     }
                 }
                 let mut b = vec![0u8; 8];
@@ -586,15 +718,13 @@ impl FsShare {
                 self.handles.write().unwrap().remove(&u64_at(body, 0));
                 Ok(Reply::Data(Vec::new()))
             }
-            FLUSH => Ok(Reply::Data(Vec::new())),
-            FSYNC | FSYNCDIR => {
-                if let Ok(h) = self.handle(u64_at(body, 0)) {
-                    if let Handle::File(fd) = &*h {
-                        unsafe { libc::fsync(fd.as_raw_fd()) };
-                    }
-                }
+            FLUSH => Err(lerr::ENOSYS), // kernel then stops sending FLUSH
+            FSYNC => {
+                let fd = self.file_fd(u64_at(body, 0), nodeid, true).or_else(|_| self.file_fd(0, nodeid, false))?;
+                sys(unsafe { libc::fsync(fd.as_raw_fd()) })?;
                 Ok(Reply::Data(Vec::new()))
             }
+            FSYNCDIR => Ok(Reply::Data(Vec::new())),
             OPENDIR => {
                 let p = self.node_path(nodeid)?;
                 let entries = read_dir(&p, nodeid == ROOT_ID, &self.allow_top)?;
@@ -640,7 +770,10 @@ impl FsShare {
         })();
         match r {
             Ok(r) => r,
-            Err(e) => Reply::Err(e),
+            Err(e) => {
+                log::debug!("fuse op {opcode} node {nodeid} -> errno {e}");
+                Reply::Err(e)
+            }
         }
     }
 
@@ -661,10 +794,9 @@ impl FsShare {
         // owned by the macOS user.
         if valid & 8 != 0 {
             let size = u64_at(b, 16) as i64;
-            let via_fh = if valid & 64 != 0 { self.handle(fh).ok() } else { None };
-            match via_fh.as_deref() {
-                Some(Handle::File(fd)) => sys(unsafe { libc::ftruncate(fd.as_raw_fd(), size) })?,
-                _ => sys(unsafe { libc::truncate(c.as_ptr(), size) })?,
+            match self.file_fd(if valid & 64 != 0 { fh } else { 0 }, nodeid, true) {
+                Ok(fd) => sys(unsafe { libc::ftruncate(fd.as_raw_fd(), size) })?,
+                Err(_) => sys(unsafe { libc::truncate(c.as_ptr(), size) })?,
             }
         }
         if valid & (16 | 32) != 0 {
@@ -778,22 +910,43 @@ impl VirtioDevice for Fs {
 }
 
 fn worker(share: Arc<FsShare>, mem: Arc<GuestMemory>, mut q: Queue, irq: Arc<IrqLine>, kq: Arc<Kqueue>) {
+    // FUSE traffic is bursty and latency-bound (lookup → open → read → release):
+    // after a batch, signal the guest at once, then poll briefly for the
+    // follow-up request instead of paying a kick exit + thread wakeup for it.
+    const POLL: std::time::Duration = std::time::Duration::from_micros(40);
     let mut evs = [empty_event(); 4];
     loop {
-        let mut used = false;
+        let gate = mem.enter();
         loop {
+            let mut used = false;
             while let Some(chain) = q.pop(&mem) {
                 let len = process(&share, &mem, &chain);
                 let _ = q.add_used(&mem, chain.head, len);
                 used = true;
             }
-            if !q.enable_notification(&mem) {
-                break;
+            if used {
+                if q.needs_notification(&mem) {
+                    irq.raise(VIRTIO_INT_USED);
+                }
+                let t = std::time::Instant::now();
+                let mut more = false;
+                while t.elapsed() < POLL {
+                    if q.has_pending(&mem) {
+                        more = true;
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+                if more {
+                    continue;
+                }
             }
+            if q.enable_notification(&mem) {
+                continue; // raced with the driver
+            }
+            break;
         }
-        if used && q.needs_notification(&mem) {
-            irq.raise(VIRTIO_INT_USED);
-        }
+        drop(gate);
         if kq.wait(&mut evs, None).is_err() {
             return;
         }

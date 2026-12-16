@@ -1,4 +1,4 @@
-//! Skiff VMM: a small, idle-efficient arm64 virtual machine monitor built
+//! Cove VMM: a small, idle-efficient arm64 virtual machine monitor built
 //! directly on Hypervisor.framework.
 
 pub mod bus;
@@ -13,4 +13,4 @@ pub mod virtio;
 pub mod vm;
 
 pub use vcpu::ExitKind;
-pub use vm::{Vm, VmConfig};
+pub use vm::{Trimmer, Vm, VmConfig};

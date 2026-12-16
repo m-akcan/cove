@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "cove"
+version = "0.1.0"
+dependencies = [
+ "hvf",
+ "libc",
+ "log",
+ "serde_json",
+ "vmm",
+]
+
+[[package]]
 name = "hvf"
 version = "0.1.0"
 
@@ -88,17 +99,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "skiff"
-version = "0.1.0"
-dependencies = [
- "hvf",
- "libc",
- "log",
- "serde_json",
- "vmm",
 ]
 
 [[package]]

@@ -34,6 +34,10 @@ pub struct VmState {
     slots_cv: Condvar,
     pub vtimer_offset: AtomicU64,
     pub exits: AtomicU64,
+    pause: AtomicBool,
+    running: std::sync::atomic::AtomicUsize,
+    parked: Mutex<usize>,
+    park_cv: Condvar,
 }
 
 impl VmState {
@@ -47,6 +51,10 @@ impl VmState {
             slots_cv: Condvar::new(),
             vtimer_offset: AtomicU64::new(unsafe { hvf::mach_absolute_time() }),
             exits: AtomicU64::new(0),
+            pause: AtomicBool::new(false),
+            running: std::sync::atomic::AtomicUsize::new(0),
+            parked: Mutex::new(0),
+            park_cv: Condvar::new(),
         })
     }
 
@@ -63,6 +71,47 @@ impl VmState {
         if !ids.is_empty() {
             let _ = hvf::vcpus_exit(&ids);
         }
+    }
+
+    /// Stop every running vCPU at its next exit and hold it there.
+    /// Returns false (and resumes) if they don't all park within `timeout`.
+    pub fn pause_vcpus(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        self.pause.store(true, Ordering::SeqCst);
+        let mut parked = self.parked.lock().unwrap();
+        loop {
+            if *parked >= self.running.load(Ordering::SeqCst) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() || self.shutdown.load(Ordering::SeqCst) {
+                drop(parked);
+                self.resume_vcpus();
+                return false;
+            }
+            let ids: Vec<u64> = self.vcpu_ids.lock().unwrap().iter().flatten().copied().collect();
+            let _ = hvf::vcpus_exit(&ids);
+            parked = self.park_cv.wait_timeout(parked, left.min(std::time::Duration::from_millis(2))).unwrap().0;
+        }
+    }
+
+    pub fn resume_vcpus(&self) {
+        let _g = self.parked.lock().unwrap();
+        self.pause.store(false, Ordering::SeqCst);
+        self.park_cv.notify_all();
+    }
+
+    fn park_if_paused(&self) {
+        if !self.pause.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut parked = self.parked.lock().unwrap();
+        *parked += 1;
+        self.park_cv.notify_all();
+        while self.pause.load(Ordering::SeqCst) && !self.shutdown.load(Ordering::SeqCst) {
+            parked = self.park_cv.wait(parked).unwrap();
+        }
+        *parked -= 1;
     }
 
     pub fn wait_exit(&self) -> ExitKind {
@@ -161,7 +210,11 @@ fn vcpu_main(index: usize, st: &VmState, bus: &Bus, boot: Option<(u64, u64)>) ->
         cpu.set_reg(reg::CPSR, 0x3c5)?; // EL1h, DAIF masked
         cpu.set_sys_reg(sys_reg::SCTLR_EL1, 0x30d0_0180)?; // MMU/caches off, RES1 bits
 
-        match run_loop(index, &cpu, st, bus)? {
+        st.running.fetch_add(1, Ordering::SeqCst);
+        let flow = run_loop(index, &cpu, st, bus);
+        st.running.fetch_sub(1, Ordering::SeqCst);
+        st.park_cv.notify_all();
+        match flow? {
             Flow::Off => {
                 st.slots.lock().unwrap()[index] = CpuSlot::Off;
                 st.slots_cv.notify_all();
@@ -179,6 +232,7 @@ fn run_loop(index: usize, cpu: &Vcpu, st: &VmState, bus: &Bus) -> Result<Flow, B
         if st.shutdown.load(Ordering::Relaxed) {
             return Ok(Flow::Stop);
         }
+        st.park_if_paused();
         let exit = cpu.run()?;
         st.exits.fetch_add(1, Ordering::Relaxed);
         match exit.reason {

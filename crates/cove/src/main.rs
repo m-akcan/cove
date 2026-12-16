@@ -1,4 +1,4 @@
-//! skiff — a tiny, fast, free Docker engine for macOS.
+//! cove — a tiny, fast, free Docker engine for macOS.
 
 mod daemon;
 mod dns;
@@ -11,20 +11,20 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-skiff — a tiny, fast, free Docker engine for macOS
+cove — a tiny, fast, free Docker engine for macOS
 
 USAGE:
-    skiff start [--cpus N] [--memory MiB] [--disk GiB]   start the engine in the background
-    skiff stop                                           shut the engine down gracefully
-    skiff status                                         show state and resource usage
-    skiff run   [--cpus N] [--memory MiB] [--disk GiB]   run in the foreground (console attached)
-    skiff reclaim                                        return idle guest memory to macOS now
-    skiff stats                                          guest memory statistics
-    skiff context                                        create the `skiff` docker context
-    skiff env                                            print DOCKER_HOST for this shell
-    skiff exec <cmd>                                     run a shell command inside the VM
+    cove start [--cpus N] [--memory MiB] [--disk GiB]   start the engine in the background
+    cove stop                                           shut the engine down gracefully
+    cove status                                         show state and resource usage
+    cove run   [--cpus N] [--memory MiB] [--disk GiB]   run in the foreground (console attached)
+    cove reclaim                                        return idle guest memory to macOS now
+    cove stats                                          guest memory statistics
+    cove context                                        create the `cove` docker context
+    cove env                                            print DOCKER_HOST for this shell
+    cove exec <cmd>                                     run a shell command inside the VM
 
-Then:  docker --context skiff run --rm hello-world
+Then:  docker --context cove run --rm hello-world
 ";
 
 fn host_cpus() -> usize {
@@ -76,12 +76,12 @@ fn mib(b: u64) -> String {
 
 fn start(args: &[String]) {
     if running_pid().is_some() {
-        println!("skiff is already running");
+        println!("cove is already running");
         return;
     }
     let o = parse_opts(args);
     std::fs::create_dir_all(paths::log_dir()).expect("log dir");
-    let log = std::fs::File::create(paths::log_dir().join("skiff.log")).expect("log file");
+    let log = std::fs::File::create(paths::log_dir().join("cove.log")).expect("log file");
     let exe = std::env::current_exe().expect("exe");
     let t = Instant::now();
     let mut cmd = Command::new(exe);
@@ -94,18 +94,18 @@ fn start(args: &[String]) {
         });
     }
     let mut child = cmd.spawn().expect("spawn daemon");
-    print!("starting skiff ({} vCPUs, {} MiB) ", o.cpus, o.mem_mb);
+    print!("starting cove ({} vCPUs, {} MiB) ", o.cpus, o.mem_mb);
     let _ = std::io::stdout().flush();
     loop {
         if let Ok(Some(st)) = child.try_wait() {
-            println!("\nskiff exited early ({st}); see {}", paths::log_dir().join("skiff.log").display());
+            println!("\ncove exited early ({st}); see {}", paths::log_dir().join("cove.log").display());
             std::process::exit(1);
         }
         if let Some(s) = ctl("status") {
             if s["ready"].as_bool() == Some(true) {
                 println!("— ready in {:.2}s", t.elapsed().as_secs_f64());
                 println!("docker socket: {}", paths::docker_sock().display());
-                println!("try:  docker --context skiff run --rm hello-world   (create the context with `skiff context`)");
+                println!("try:  docker --context cove run --rm hello-world   (create the context with `cove context`)");
                 return;
             }
         }
@@ -119,7 +119,7 @@ fn start(args: &[String]) {
 
 fn stop() {
     let Some(pid) = running_pid() else {
-        println!("skiff is not running");
+        println!("cove is not running");
         return;
     };
     let t = Instant::now();
@@ -137,14 +137,15 @@ fn stop() {
 
 fn status() {
     match ctl("status") {
-        None => println!("skiff is not running"),
+        None => println!("cove is not running"),
         Some(s) => {
             println!("state:        {}", if s["ready"].as_bool() == Some(true) { "running" } else { "starting" });
             println!("pid:          {}", s["pid"]);
             println!("uptime:       {}s", s["uptime_s"]);
             println!("guest boot:   {} ms to docker ready", s["boot_ms"]);
             println!("memory:       {} host footprint ({} guest RAM ceiling)", mib(s["footprint_bytes"].as_u64().unwrap_or(0)), mib(s["guest_ram_bytes"].as_u64().unwrap_or(0)));
-            println!("returned:     {} handed back to macOS by free page reporting", mib(s["returned_bytes"].as_u64().unwrap_or(0)));
+            println!("guest RAM:    {} resident on the Mac", mib(s["guest_resident_bytes"].as_u64().unwrap_or(0)));
+            println!("returned:     {} handed back to macOS by free page reporting (cumulative)", mib(s["returned_bytes"].as_u64().unwrap_or(0)));
             println!("cpu time:     {:.2}s total", s["cpu_seconds"].as_f64().unwrap_or(0.0));
             let ports: Vec<String> = s["ports"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
             println!("ports:        {}", if ports.is_empty() { "-".into() } else { ports.join(", ") });
@@ -155,10 +156,10 @@ fn status() {
 
 fn context() {
     let host = format!("host=unix://{}", paths::docker_sock().display());
-    let ok = Command::new("docker").args(["context", "create", "skiff", "--description", "Skiff", "--docker", &host]).status();
+    let ok = Command::new("docker").args(["context", "create", "cove", "--description", "Cove", "--docker", &host]).status();
     match ok {
-        Ok(s) if s.success() => println!("created docker context `skiff` — use `docker --context skiff …` or `docker context use skiff`"),
-        _ => println!("(context may already exist) — `docker context inspect skiff`"),
+        Ok(s) if s.success() => println!("created docker context `cove` — use `docker --context cove …` or `docker context use cove`"),
+        _ => println!("(context may already exist) — `docker context inspect cove`"),
     }
 }
 
@@ -169,7 +170,7 @@ fn exec(args: &[String]) {
     let mut s = match UnixStream::connect(paths::run_dir().join("exec.sock")) {
         Ok(s) => s,
         Err(_) => {
-            eprintln!("skiff is not running");
+            eprintln!("cove is not running");
             std::process::exit(1);
         }
     };
@@ -201,7 +202,7 @@ fn main() {
             }
         }
         "reclaim" => println!("{}", ctl("reclaim").unwrap_or_default()),
-        "stats" => println!("{}", serde_json::to_string_pretty(&ctl("stats").unwrap_or_default()).unwrap()),
+        "stats" | "ledger" => println!("{}", serde_json::to_string_pretty(&ctl(cmd).unwrap_or_default()).unwrap()),
         "context" => context(),
         "exec" => exec(rest),
         "env" => println!("export DOCKER_HOST=unix://{}", paths::docker_sock().display()),

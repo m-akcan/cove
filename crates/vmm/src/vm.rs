@@ -48,6 +48,11 @@ impl Vm {
         self.mem.clone()
     }
 
+    /// Handle for dropping the host-side double charge of guest RAM.
+    pub fn trimmer(&self) -> Trimmer {
+        Trimmer { mem: self.mem.clone(), state: self.state.clone() }
+    }
+
     pub fn state(&self) -> Arc<VmState> {
         self.state.clone()
     }
@@ -174,5 +179,23 @@ impl Vm {
         }
         let _ = hvf::vm_destroy();
         Ok(kind)
+    }
+}
+
+pub struct Trimmer {
+    mem: Arc<GuestMemory>,
+    state: Arc<VmState>,
+}
+
+impl Trimmer {
+    /// Pause vCPUs, drain device threads, cycle the host view of guest RAM.
+    /// Takes a few milliseconds; returns false if it had to give up.
+    pub fn trim(&self) -> bool {
+        if !self.state.pause_vcpus(std::time::Duration::from_millis(50)) {
+            return false;
+        }
+        let ok = self.mem.trim_host_view(std::time::Duration::from_millis(20));
+        self.state.resume_vcpus();
+        ok
     }
 }

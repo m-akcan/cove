@@ -1,4 +1,4 @@
-//! skiff-agent: PID 1 of the Skiff VM.
+//! cove-agent: PID 1 of the Cove VM.
 //!
 //! Boot path (target: dockerd answering well under a second after power-on):
 //! mounts → writable overlays → data disk → time from host → network →
@@ -74,7 +74,7 @@ fn mount_data() {
     } else {
         if !has_ext4(dev) {
             log("formatting data disk");
-            sys::run("/sbin/mkfs.ext4", &["-q", "-F", "-L", "skiff-data", "-O", "fast_commit", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev]);
+            sys::run("/sbin/mkfs.ext4", &["-q", "-F", "-L", "cove-data", "-O", "fast_commit", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev]);
         }
         if let Err(e) = sys::mount(dev, "/var", "ext4", libc::MS_NOATIME, "commit=30") {
             log(&format!("mount data disk: {e}"));
@@ -112,12 +112,15 @@ fn tune() {
         ("/proc/sys/kernel/printk", "4 4 1 7"),
         ("/sys/kernel/mm/transparent_hugepage/enabled", "madvise"),
         ("/sys/kernel/mm/lru_gen/enabled", "y"),
+        // idle: fewer per-CPU housekeeping wakeups
+        ("/proc/sys/vm/stat_interval", "10"),
+        ("/proc/sys/vm/dirty_writeback_centisecs", "1500"),
     ] {
         sys::write_file(k, v);
     }
-    sys::write_file("/proc/sys/kernel/hostname", "skiff");
-    sys::write_file("/etc/hostname", "skiff\n");
-    sys::write_file("/etc/hosts", "127.0.0.1 localhost skiff\n::1 localhost\n");
+    sys::write_file("/proc/sys/kernel/hostname", "cove");
+    sys::write_file("/etc/hostname", "cove\n");
+    sys::write_file("/etc/hosts", "127.0.0.1 localhost cove\n::1 localhost\n");
     // compressed swap in RAM: cold anonymous pages shrink ~3x instead of
     // pinning host memory
     let mem = sys::meminfo().get("MemTotal").copied().unwrap_or(0);
@@ -294,7 +297,7 @@ fn start_dockerd() {
 fn main() {
     let t0 = Instant::now();
     if std::process::id() != 1 {
-        eprintln!("skiff-agent must run as PID 1 inside the Skiff VM");
+        eprintln!("cove-agent must run as PID 1 inside the Cove VM");
         std::process::exit(1);
     }
     unsafe { libc::setsid() };
@@ -344,10 +347,15 @@ fn main() {
         });
     }
     // idle memory reclaim: one wakeup per minute
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(60));
-        if cpu_idle() {
-            reclaim(false);
+    // (first pass shortly after boot: boot-time page cache is the biggest chunk)
+    std::thread::spawn(|| {
+        let mut delay = 10;
+        loop {
+            std::thread::sleep(Duration::from_secs(delay));
+            delay = 60;
+            if cpu_idle() {
+                reclaim(false);
+            }
         }
     });
 
