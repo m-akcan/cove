@@ -135,13 +135,27 @@ pub struct FsShare {
     pinned: Mutex<HashMap<u64, Arc<OwnedFd>>>,
     pub ops: AtomicU64,
     pub op_counts: [AtomicU64; 64],
+    /// Host time spent in each opcode's handler, in nanoseconds.
+    pub op_ns: [AtomicU64; 64],
 }
+
+const FUSE_NAMES: [(u32, &str); 24] = [(1, "lookup"), (2, "forget"), (3, "getattr"), (4, "setattr"), (5, "readlink"), (6, "symlink"), (9, "mkdir"), (10, "unlink"), (11, "rmdir"), (12, "rename"), (14, "open"), (15, "read"), (16, "write"), (17, "statfs"), (18, "release"), (20, "fsync"), (25, "flush"), (27, "opendir"), (28, "readdir"), (29, "releasedir"), (35, "create"), (42, "batch_forget"), (44, "readdirplus"), (45, "rename2")];
 
 impl FsShare {
     /// Request counts by FUSE opcode name (for `cove stats`).
     pub fn op_histogram(&self) -> Vec<(&'static str, u64)> {
-        const NAMES: [(u32, &str); 24] = [(1, "lookup"), (2, "forget"), (3, "getattr"), (4, "setattr"), (5, "readlink"), (6, "symlink"), (9, "mkdir"), (10, "unlink"), (11, "rmdir"), (12, "rename"), (14, "open"), (15, "read"), (16, "write"), (17, "statfs"), (18, "release"), (20, "fsync"), (25, "flush"), (27, "opendir"), (28, "readdir"), (29, "releasedir"), (35, "create"), (42, "batch_forget"), (44, "readdirplus"), (45, "rename2")];
-        NAMES.iter().map(|&(o, n)| (n, self.op_counts[o as usize].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect()
+        FUSE_NAMES.iter().map(|&(o, n)| (n, self.op_counts[o as usize].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect()
+    }
+
+    /// Mean host handler time per request, in microseconds, by opcode name.
+    pub fn op_micros(&self) -> Vec<(&'static str, f64)> {
+        FUSE_NAMES
+            .iter()
+            .filter_map(|&(o, n)| {
+                let c = self.op_counts[o as usize].load(Ordering::Relaxed);
+                (c > 0).then(|| (n, (self.op_ns[o as usize].load(Ordering::Relaxed) as f64 / c as f64 / 100.0).round() / 10.0))
+            })
+            .collect()
     }
 
     /// Share `root`; if `allow_top` is non-empty only those names are
@@ -166,6 +180,7 @@ impl FsShare {
             pinned: Mutex::new(HashMap::new()),
             ops: AtomicU64::new(0),
             op_counts: [const { AtomicU64::new(0) }; 64],
+            op_ns: [const { AtomicU64::new(0) }; 64],
         })
     }
 
@@ -446,6 +461,7 @@ impl FsShare {
             }
         }
         self.op_counts[(opcode as usize).min(63)].fetch_add(1, Ordering::Relaxed);
+        let started = std::time::Instant::now();
         let r: Result<Reply, i32> = (|| match opcode {
             INIT => {
                 let minor = u32_at(body, 4).min(41);
@@ -783,6 +799,7 @@ impl FsShare {
             INTERRUPT => Ok(Reply::None),
             _ => Err(lerr::ENOSYS),
         })();
+        self.op_ns[(opcode as usize).min(63)].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         match r {
             Ok(r) => r,
             Err(e) => {
@@ -924,6 +941,12 @@ impl VirtioDevice for Fs {
     }
 }
 
+/// Worker scheduling counters (for `cove ledger`): wakeups from sleep,
+/// batches processed, and follow-up requests caught by the poll window.
+pub static FS_WAKEUPS: AtomicU64 = AtomicU64::new(0);
+pub static FS_BATCHES: AtomicU64 = AtomicU64::new(0);
+pub static FS_POLL_HITS: AtomicU64 = AtomicU64::new(0);
+
 fn worker(share: Arc<FsShare>, mem: Arc<GuestMemory>, mut q: Queue, irq: Arc<IrqLine>, kq: Arc<Kqueue>) {
     // FUSE traffic is bursty and latency-bound (lookup → open → read → release):
     // after a batch, signal the guest at once, then poll briefly for the
@@ -940,6 +963,7 @@ fn worker(share: Arc<FsShare>, mem: Arc<GuestMemory>, mut q: Queue, irq: Arc<Irq
                 used = true;
             }
             if used {
+                FS_BATCHES.fetch_add(1, Ordering::Relaxed);
                 if q.needs_notification(&mem) {
                     irq.raise(VIRTIO_INT_USED);
                 }
@@ -953,6 +977,7 @@ fn worker(share: Arc<FsShare>, mem: Arc<GuestMemory>, mut q: Queue, irq: Arc<Irq
                     std::hint::spin_loop();
                 }
                 if more {
+                    FS_POLL_HITS.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             }
@@ -965,6 +990,7 @@ fn worker(share: Arc<FsShare>, mem: Arc<GuestMemory>, mut q: Queue, irq: Arc<Irq
         if kq.wait(&mut evs, None).is_err() {
             return;
         }
+        FS_WAKEUPS.fetch_add(1, Ordering::Relaxed);
     }
 }
 

@@ -340,8 +340,19 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                         if let Some(m) = shared.mem.lock().unwrap().as_ref() {
                             v["guest_resident_mib"] = json!(m.resident_bytes() >> 20);
                         }
+                        {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            use vmm::virtio::blk;
+                            v["disk_flushes"] = json!(blk::FLUSHES.load(Relaxed));
+                            v["disk_flush_ms"] = json!(blk::FLUSH_NS.load(Relaxed) / 1_000_000);
+                            use vmm::virtio::fs;
+                            v["fs_wakeups"] = json!(fs::FS_WAKEUPS.load(Relaxed));
+                            v["fs_batches"] = json!(fs::FS_BATCHES.load(Relaxed));
+                            v["fs_poll_hits"] = json!(fs::FS_POLL_HITS.load(Relaxed));
+                        }
                         if let Some(f) = shared.fs.lock().unwrap().as_ref() {
                             v["fs_ops"] = json!(f.op_histogram().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+                            v["fs_op_us"] = json!(f.op_micros().into_iter().collect::<std::collections::BTreeMap<_, _>>());
                         }
                         v
                     }
@@ -387,11 +398,16 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
 fn clock_watch(shared: Arc<Shared>) {
     let sleep_offset = || unsafe { hvf::mach_continuous_time() - hvf::mach_absolute_time() };
     let mut last = sleep_offset();
+    let mut tick = 0u32;
     loop {
         std::thread::sleep(Duration::from_secs(30));
+        tick += 1;
         let now = sleep_offset();
         if now.abs_diff(last) > hvf::timebase_hz() {
             log::info!("host woke from sleep; resyncing guest clock");
+            shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
+        } else if tick % 4 == 0 {
+            // every 2 minutes: the guest slews toward the Mac's NTP-disciplined clock
             shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
         }
         last = now;
@@ -449,7 +465,9 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     let cmdline = format!(
         "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/cove-agent quiet loglevel=4 \
          panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1 \
-         page_reporting.page_reporting_order=5"
+         page_reporting.page_reporting_order=5{}",
+        // COVE_KERNEL_ARGS: test knob, appended as-is (e.g. cove.gogc=50)
+        std::env::var("COVE_KERNEL_ARGS").map(|a| format!(" {a}")).unwrap_or_default()
     );
     let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
     *shared.mem.lock().unwrap() = Some(vm.memory());

@@ -14,11 +14,21 @@ use crate::sys::{self, log};
 pub const SOCK: &str = "/var/run/docker.sock";
 pub const GUEST_PORT_DOCKER: u32 = 2375;
 
+fn gogc() -> String {
+    std::fs::read_to_string("/proc/cmdline")
+        .ok()
+        .and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("cove.gogc=").map(str::to_owned)))
+        .unwrap_or_else(|| "100".into())
+}
+
 pub fn spawn_dockerd() -> std::io::Result<Child> {
     Command::new("/usr/bin/dockerd")
         .args(["--host", "unix:///var/run/docker.sock", "--log-level", "warn"])
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .env("DOCKER_RAMDISK", "false")
+        // Go GC target for dockerd, containerd and every container's shim
+        // (they inherit it): a lower value keeps less garbage resident.
+        .env("GOGC", gogc())
         .spawn()
 }
 

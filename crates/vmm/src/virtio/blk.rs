@@ -5,6 +5,7 @@
 //!   the guest is returned to APFS
 //! * FLUSH uses `F_BARRIERFSYNC` (ordering barrier without a full drive flush)
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -97,7 +98,7 @@ impl VirtioDevice for Blk {
         let kq = Kqueue::new()?;
         let waker = Waker::new(kq.clone(), 1)?;
         let q = ctx.queues.remove(0);
-        let mut w = Worker { file, mem: ctx.mem, q, irq: ctx.irq, id: self.id.clone(), read_only: self.read_only };
+        let mut w = Worker { sync: sync_mode(), file, mem: ctx.mem, q, irq: ctx.irq, id: self.id.clone(), read_only: self.read_only };
         std::thread::Builder::new().name(format!("blk-{}", self.id)).spawn(move || {
             let mut evs = [empty_event(); 4];
             let mem = w.mem.clone();
@@ -121,7 +122,31 @@ impl VirtioDevice for Blk {
     }
 }
 
+/// Flush statistics across all disks (for `cove ledger`).
+pub static FLUSHES: AtomicU64 = AtomicU64::new(0);
+pub static FLUSH_NS: AtomicU64 = AtomicU64::new(0);
+
+/// How a guest flush reaches the Mac's disk. `COVE_DISK_SYNC`: test knob.
+#[derive(Clone, Copy)]
+enum SyncMode {
+    /// F_BARRIERFSYNC: writes before the flush reach the drive before writes after it
+    Barrier,
+    /// fsync(): data reaches the drive, its cache may reorder on power loss
+    Fsync,
+    /// F_FULLFSYNC: drive cache flushed too
+    Full,
+}
+
+fn sync_mode() -> SyncMode {
+    match std::env::var("COVE_DISK_SYNC").as_deref() {
+        Ok("fsync") => SyncMode::Fsync,
+        Ok("full") => SyncMode::Full,
+        _ => SyncMode::Barrier,
+    }
+}
+
 struct Worker {
+    sync: SyncMode,
     file: File,
     mem: Arc<GuestMemory>,
     q: Queue,
@@ -183,8 +208,16 @@ impl Worker {
                 }
             }
             T_FLUSH => {
-                let r = unsafe { libc::fcntl(fd, 85 /* F_BARRIERFSYNC */) };
-                if r == 0 || unsafe { libc::fsync(fd) } == 0 { (S_OK, 0) } else { (S_IOERR, 0) }
+                FLUSHES.fetch_add(1, Ordering::Relaxed);
+                let t = std::time::Instant::now();
+                let r = match self.sync {
+                    SyncMode::Barrier => unsafe { libc::fcntl(fd, 85 /* F_BARRIERFSYNC */) },
+                    SyncMode::Full => unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) },
+                    SyncMode::Fsync => -1,
+                };
+                let ok = r == 0 || unsafe { libc::fsync(fd) } == 0;
+                FLUSH_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                if ok { (S_OK, 0) } else { (S_IOERR, 0) }
             }
             T_GET_ID => {
                 let mut id = [0u8; 20];

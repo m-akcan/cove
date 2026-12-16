@@ -56,9 +56,12 @@ own 7 containers, so its idle figures are not a baseline and are left out.
 | Data disk on the Mac after boot plus 2 image pulls | 250 MiB (sparse, TRIM-backed) |
 
 `make bench ENGINE=cove|orbstack` (`bench/run.sh`) reports medians and
-throughput. OrbStack figures cover two runs. Cove figures are from one fresh
-engine run after the HZ=1000 kernel; the `docker run` range also includes a
-12-run median.
+throughput. OrbStack figures cover two runs. Cove figures are from one run on an otherwise quiet Mac after the HZ=1000
+kernel; the `docker run` range adds a 12-run median. Six later runs with the
+Mac busy (load average about 4) were slower in every row: `docker run`
+131–148 ms, small files up to 360/140/280 ms, bind read 3480–3760 MB/s.
+The HTTP row is mostly `curl` start-up: the same loop against a server on
+the Mac itself took 8.4 ms per request at that load.
 
 | | Cove | OrbStack |
 |---|---|---|
