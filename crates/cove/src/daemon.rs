@@ -223,6 +223,9 @@ fn k8s_on(shared: Arc<Shared>) {
             }
             st.k8s = if k8s::cached() { "starting" } else { "downloading" }.into();
             st.k8s_error = None;
+            // `cove k8s on` waits for this note; one from an earlier run
+            // would let it return before the new kubeconfig is written
+            st.k8s_note = None;
         }
         match k8s::binary() {
             Ok(_) if !k8s::wanted() => shared.status.lock().unwrap().k8s = "off".into(),
