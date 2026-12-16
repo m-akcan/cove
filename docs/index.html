@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cove: a small, fast, free Docker engine for Apple silicon</title>
+<meta name="description" content="Cove runs the real Docker Engine on its own hypervisor for Apple silicon Macs. Starts in 0.3 s, idles at about 240 MB, free and open source.">
+<meta property="og:title" content="Cove: a small, fast, free Docker engine for Apple silicon">
+<meta property="og:description" content="The real Docker Engine on its own hypervisor. Starts in 0.3 s, idles at about 240 MB, free and open source.">
+<meta property="og:image" content="https://m-akcan.github.io/cove/assets/app-logs-light.png">
+<link rel="icon" href="assets/icon.png">
+<style>
+:root {
+  --bg: #fbfbfa; --fg: #1d1e21; --muted: #5d636b; --line: #e4e5e3; --card: #ffffff;
+  --accent: #2b8f97; --accent-soft: #e3f2f2; --good: #2f8a4c; --code: #f1f2f0;
+  --shadow: 0 20px 60px -25px rgba(20, 30, 40, .35);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141517; --fg: #e9eaec; --muted: #9aa1aa; --line: #2a2c30; --card: #1c1d21;
+    --accent: #5cc2c9; --accent-soft: #17302f; --good: #6cc489; --code: #1f2125;
+    --shadow: 0 20px 60px -25px rgba(0, 0, 0, .8);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 17px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font: 14px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+code { background: var(--code); padding: .1em .35em; border-radius: 5px; }
+pre { background: var(--code); padding: 16px 18px; border-radius: 12px; overflow-x: auto; margin: 0; }
+pre code { background: none; padding: 0; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+nav { position: sticky; top: 0; z-index: 5; backdrop-filter: saturate(1.4) blur(14px);
+  background: color-mix(in srgb, var(--bg) 82%, transparent); border-bottom: 1px solid var(--line); }
+nav .wrap { display: flex; align-items: center; gap: 22px; height: 58px; }
+nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; color: var(--fg); font-size: 18px; }
+nav .brand img { width: 28px; height: 28px; }
+nav .links { margin-left: auto; display: flex; gap: 20px; font-size: 15px; }
+nav .links a { color: var(--muted); }
+nav .links a:hover { color: var(--fg); text-decoration: none; }
+@media (max-width: 720px) { nav .links a:not(.gh) { display: none; } }
+
+header.hero { text-align: center; padding: 72px 0 36px; }
+.hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.08; letter-spacing: -.025em; margin: 0 0 18px; font-weight: 750; }
+.hero h1 span { color: var(--accent); }
+.hero p.lead { font-size: clamp(18px, 2.2vw, 21px); color: var(--muted); max-width: 720px; margin: 0 auto 30px; }
+.cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; border-radius: 10px; font-weight: 600; font-size: 16px; }
+.btn.primary { background: var(--accent); color: #fff; }
+@media (prefers-color-scheme: dark) { .btn.primary { color: #0d1b1c; } }
+.btn.secondary { border: 1px solid var(--line); color: var(--fg); background: var(--card); }
+.btn:hover { text-decoration: none; filter: brightness(1.06); }
+.badge { display: inline-block; margin-bottom: 18px; font-size: 13.5px; color: var(--muted); border: 1px solid var(--line);
+  padding: 4px 12px; border-radius: 99px; background: var(--card); }
+
+.shot { margin: 40px auto 0; max-width: 1020px; }
+.shot img { width: 100%; height: auto; border-radius: 14px; box-shadow: var(--shadow); display: block; }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 56px 0 8px; }
+@media (max-width: 760px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.stat b { display: block; font-size: 30px; letter-spacing: -.02em; line-height: 1.15; }
+.stat span { color: var(--muted); font-size: 14.5px; }
+.footnote { color: var(--muted); font-size: 13.5px; text-align: center; margin: 10px 0 0; }
+
+section { padding: 72px 0 8px; }
+section h2 { font-size: clamp(28px, 3.6vw, 38px); letter-spacing: -.02em; line-height: 1.15; margin: 0 0 10px; }
+section p.sub { color: var(--muted); font-size: 18.5px; margin: 0 0 30px; max-width: 760px; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: center; }
+.split.flip > :first-child { order: 2; }
+@media (max-width: 860px) { .split { grid-template-columns: 1fr; } .split.flip > :first-child { order: 0; } }
+.split h3 { font-size: 24px; margin: 0 0 10px; letter-spacing: -.01em; }
+.split p { color: var(--muted); margin: 0 0 14px; }
+.split ul { margin: 0; padding-left: 20px; color: var(--muted); }
+.split li { margin: 4px 0; }
+.split img, .term { width: 100%; height: auto; border-radius: 12px; box-shadow: var(--shadow); display: block; }
+.term { background: #1c1d21; }
+.row { margin-top: 64px; }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
+.card h4 { margin: 0 0 6px; font-size: 17px; }
+.card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+th, td { padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+td.win { color: var(--good); font-weight: 650; }
+td.no { color: var(--muted); }
+th.us, td.us { background: var(--accent-soft); }
+.note { color: var(--muted); font-size: 14.5px; margin: 12px 2px 0; }
+
+.limits { columns: 2; column-gap: 36px; color: var(--muted); padding-left: 20px; margin: 0; }
+.limits li { margin: 0 0 10px; break-inside: avoid; }
+.limits b { color: var(--fg); }
+@media (max-width: 760px) { .limits { columns: 1; } }
+
+.steps { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 860px) { .steps { grid-template-columns: 1fr; } }
+.steps h4 { margin: 0 0 10px; font-size: 17px; }
+.steps p { color: var(--muted); font-size: 15.5px; margin: 10px 0 0; }
+
+footer { margin-top: 90px; border-top: 1px solid var(--line); padding: 30px 0 50px; color: var(--muted); font-size: 14.5px; }
+footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space-between; }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="assets/icon.png" alt="">Cove</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#compare">Compare</a>
+      <a href="#install">Install</a>
+      <a href="#limits">Limitations</a>
+      <a class="gh" href="https://github.com/m-akcan/cove">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="badge">Free and open source · Apache-2.0 OR MIT · Apple silicon</div>
+    <h1>Docker on your Mac,<br><span>without the weight.</span></h1>
+    <p class="lead">Cove runs the real Docker Engine on its own hypervisor, written from scratch
+      for Apple silicon. It starts in a third of a second and gives memory back to macOS when
+      your containers are done with it.</p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Get started</a>
+      <a class="btn secondary" href="https://github.com/m-akcan/cove">View on GitHub</a>
+    </div>
+    <div class="shot">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/app-terminal-dark.png">
+        <img src="assets/app-logs-light.png" width="1600" height="1000"
+             alt="Cove.app with a compose project's containers and live logs">
+      </picture>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>0.3 s</b><span>from start to <code>docker</code> ready</span></div>
+      <div class="stat"><b>~240 MB</b><span>idle memory on the Mac</span></div>
+      <div class="stat"><b>0.5%</b><span>of one core while idle</span></div>
+      <div class="stat"><b>2.2×</b><span>faster <code>docker run</code> than OrbStack, at worst</span></div>
+    </div>
+    <p class="footnote">Measured on an M4 Mac with Cove at 2 GB; method and every figure in the
+      <a href="https://github.com/m-akcan/cove#numbers">README</a>.</p>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Everything you use Docker for, on a smaller footprint</h2>
+    <p class="sub">Your <code>docker</code> and <code>docker compose</code> commands work as they
+      are, because it's Docker's own engine. Cove only replaces the parts underneath.</p>
+
+    <div class="split">
+      <div>
+        <h3>Ready before you switch windows</h3>
+        <p>One process on the Mac runs the whole VM. The Linux guest is a minimal kernel with a
+          read-only root filesystem, and Docker is answering in about 0.3 s.</p>
+        <ul>
+          <li>Compose, bind mounts, volumes and published ports work as usual.</li>
+          <li><code>host.docker.internal</code> works, and traffic goes out through macOS, so VPNs
+            just work.</li>
+          <li>Your docker context is never changed behind your back.</li>
+        </ul>
+      </div>
+      <img class="term" src="assets/quickstart.svg" alt="Terminal: cove start, docker run, docker compose up -d, curl localhost:8080">
+    </div>
+
+    <div class="split flip row">
+      <div>
+        <h3>A Mac app that doesn't sit on your CPU</h3>
+        <p>Containers grouped by compose project, live logs and stats, a terminal into any
+          container, images, volumes, and a menu bar item.</p>
+        <ul>
+          <li>Follows Docker's event stream instead of polling.</li>
+          <li>Measured at 0.00 s of CPU per minute in the background, 37–52 MB of memory.</li>
+          <li>Quitting the app leaves your containers running.</li>
+        </ul>
+      </div>
+      <img src="assets/app-tour.gif" width="960" height="600" alt="App tour: logs, stats, terminal, Kubernetes pods, engine page">
+    </div>
+
+    <div class="split row">
+      <div>
+        <h3>Memory and disk go back to macOS</h3>
+        <p>When containers free memory, Cove hands it back to macOS within seconds, so Activity
+          Monitor shows what's really in use. The disk image is sparse, so deleted images free space on
+          your Mac.</p>
+        <ul>
+          <li>Free page reporting, with honest accounting.</li>
+          <li>Cold page cache is dropped when the VM goes idle.</li>
+          <li>After a heavy benchmark, memory settles to about 310 MB within 4 minutes.</li>
+        </ul>
+      </div>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/app-engine-dark.png">
+        <img src="assets/app-engine-light.png" width="1600" height="1000" alt="Engine page: memory on the Mac and memory returned to macOS">
+      </picture>
+    </div>
+
+    <div class="split flip row">
+      <div>
+        <h3>Kubernetes when you want it</h3>
+        <p><code>cove k8s on</code> starts a one-node k3s cluster on the same Docker engine.
+          Pods use the images you just built, with no registry, and LoadBalancer services answer
+          on localhost.</p>
+        <ul>
+          <li>Ready in about 4 s once set up.</li>
+          <li>Never deletes your Docker images.</li>
+          <li>Off by default, and free when off. While on it costs about 850 MB and a fifth of a
+            core, so turn it off when you're done.</li>
+        </ul>
+      </div>
+      <img class="term" src="assets/kubernetes.svg" alt="Terminal: cove k8s on, docker build, kubectl create deployment, expose, curl">
+    </div>
+
+    <div class="grid row">
+      <div class="card"><h4>Built for AI agents</h4><p><code>cove mcp</code> is a Model Context
+        Protocol server, so Claude Code and other agents can run, inspect and clean up
+        containers.</p></div>
+      <div class="card"><h4>Its own hypervisor</h4><p>Written from scratch on Hypervisor.framework,
+        with an in-kernel interrupt controller, so an idle VM's timer and halts never leave the
+        macOS kernel.</p></div>
+      <div class="card"><h4>Fast file sharing</h4><p>virtio-fs with zero-copy reads and writes:
+        3850 MB/s reading through a bind mount in our tests.</p></div>
+      <div class="card"><h4>Fast disk, if you want it</h4><p>An opt-in mode makes container starts
+        20–35% faster, with a clear warning about sudden power loss.</p></div>
+      <div class="card"><h4>One small process</h4><p>The whole engine is a single Rust binary on
+        the Mac plus a minimal Linux guest. No helper daemons, no background updaters.</p></div>
+      <div class="card"><h4>Free for any use</h4><p>Apache-2.0 OR MIT, including commercial use.
+        No accounts, no sign-in, no telemetry.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <h2>How it compares</h2>
+    <p class="sub">Measured side by side on the same M4 Mac. Ranges are separate runs. Cove is
+      faster at starting containers, bulk file I/O and networking, and slower with many small
+      files over bind mounts.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th></th><th class="us">Cove</th><th>OrbStack</th></tr></thead>
+        <tbody>
+          <tr><td><code>docker run --rm alpine true</code></td><td class="us win">109–122 ms</td><td>274–278 ms</td></tr>
+          <tr><td>Bind mount, 512 MB read</td><td class="us win">3850 MB/s</td><td>1150–1280 MB/s</td></tr>
+          <tr><td>Bind mount, 512 MB write</td><td class="us win">1310 MB/s</td><td>890–1000 MB/s</td></tr>
+          <tr><td>Container disk write, 512 MB</td><td class="us win">1270 MB/s</td><td>680–950 MB/s</td></tr>
+          <tr><td>Published port, sequential HTTP</td><td class="us win">5.7–5.8 ms</td><td>6.4–6.5 ms</td></tr>
+          <tr><td>Bind mount, create 2000 small files</td><td class="us">250–260 ms</td><td class="win">160 ms</td></tr>
+          <tr><td>Bind mount, read 2000 small files</td><td class="us">70 ms</td><td class="win">50–59 ms</td></tr>
+          <tr><td>Bind mount, <code>rm -rf</code> 2000 files</td><td class="us">169 ms</td><td class="win">90 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Cove at <code>--memory 2048</code>; Cove figures from one run on a quiet Mac
+      (plus a 12-run median for <code>docker run</code>), OrbStack from two runs. With the Mac busy,
+      Cove was slower in every row; those figures are in the README. Docker Desktop and Colima
+      weren't measured. Run it yourself with <code>make bench ENGINE=cove|orbstack</code>.</p>
+
+    <div class="table-wrap" style="margin-top:28px">
+      <table>
+        <thead><tr><th></th><th class="us">Cove</th><th>OrbStack</th><th>Docker Desktop</th><th>Colima</th></tr></thead>
+        <tbody>
+          <tr><td>Commercial use</td><td class="us win">Free</td><td>Paid</td><td>Paid above 250 people or $10M revenue</td><td class="win">Free</td></tr>
+          <tr><td>Open source</td><td class="us win">Yes</td><td class="no">No</td><td class="no">No</td><td class="win">Yes</td></tr>
+          <tr><td>Mac app</td><td class="us">Yes</td><td>Yes</td><td>Yes</td><td class="no">No (CLI)</td></tr>
+          <tr><td>Kubernetes</td><td class="us">Yes (k3s)</td><td>Yes</td><td>Yes</td><td>Yes (k3s)</td></tr>
+          <tr><td>x86 (amd64) images</td><td class="us no">No</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+          <tr><td>Linux machines</td><td class="us no">No</td><td>Yes</td><td class="no">No</td><td>Via Lima</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">As of December 2026. Check each project's site for current terms.</p>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p class="sub">An Apple silicon Mac with macOS 15 or later, and the <code>docker</code>
+      command (<code>brew install docker</code>). Cove is an unofficial project: builds aren't
+      signed with an Apple Developer ID.</p>
+    <div class="steps">
+      <div class="card">
+        <h4>Build from source</h4>
+<pre><code>git clone https://github.com/m-akcan/cove
+cd cove
+make guest    # Linux parts, built in containers
+make app      # dist/Cove.app
+open dist/Cove.app</code></pre>
+        <p>Needs Rust, Xcode's command line tools, and a Docker engine for the Linux parts.</p>
+      </div>
+      <div class="card">
+        <h4>Then point docker at Cove</h4>
+<pre><code>export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
+docker run --rm hello-world
+
+# or keep using contexts:
+cove context
+docker --context cove ps</code></pre>
+        <p>Downloaded builds, when there are any on
+          <a href="https://github.com/m-akcan/cove/releases">Releases</a>, need
+          System Settings → Privacy &amp; Security → <b>Open Anyway</b> the first time.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="limits">
+  <div class="wrap">
+    <h2>What it doesn't do (yet)</h2>
+    <p class="sub">Cove is young. These are the gaps you're most likely to hit.</p>
+    <ul class="limits">
+      <li><b>No x86 (amd64) images.</b> Rosetta only works with Apple's Virtualization
+        framework, and Cove has its own hypervisor.</li>
+      <li><b>TCP and DNS only, IPv4 only.</b> No <code>ping</code>, no other UDP, no IPv6
+        destinations.</li>
+      <li><b>Synthetic bind-mount ownership.</b> <code>chown</code> does nothing; macOS still
+        enforces access as you.</li>
+      <li><b>No inotify for edits on the Mac.</b> File watchers in containers need polling
+        mode.</li>
+      <li><b>Small files over bind mounts</b> are slower than OrbStack.</li>
+      <li><b>macOS 15 or later</b>, Apple silicon only.</li>
+      <li><b>The app can't pull or build images yet</b>, and there are no local domains or
+        HTTPS.</li>
+      <li><b>Kubernetes pod IPs</b> aren't reachable from the Mac; use LoadBalancer services or
+        <code>kubectl port-forward</code>.</li>
+    </ul>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Cove · Apache-2.0 OR MIT · not affiliated with Docker, Inc., OrbStack or Apple</span>
+    <span><a href="https://github.com/m-akcan/cove">GitHub</a> ·
+      <a href="https://github.com/m-akcan/cove/issues">Issues</a> ·
+      <a href="https://github.com/m-akcan/cove/blob/main/docs/DEVELOPMENT.md">Development</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
