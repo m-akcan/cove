@@ -39,6 +39,12 @@ fn sha256(p: &Path) -> Option<String> {
 
 /// The verified k3s binary, downloading it once (~74 MB). The guest reads it
 /// through the shared /Users mount, so it must live under the home folder.
+/// k3s already downloaded and checked
+pub fn cached() -> bool {
+    let dir = paths::home().join("k3s").join(VERSION);
+    dir.join("k3s-arm64").exists() && dir.join("verified").exists()
+}
+
 pub fn binary() -> Result<PathBuf, String> {
     let dir = paths::home().join("k3s").join(VERSION);
     let bin = dir.join("k3s-arm64");
@@ -126,10 +132,10 @@ fn merge_kubeconfig(kube_dir: &Path, own: &Path, ours: &str) -> Result<String, S
     if !target.exists() {
         std::fs::create_dir_all(&kube_dir).map_err(|e| e.to_string())?;
         write_private(&target, ours).map_err(|e| e.to_string())?;
-        return Ok(format!("wrote {}", target.display()));
+        return Ok(format!("wrote {}", paths::tilde(&target)));
     }
     let Some(kubectl) = kubectl() else {
-        return Ok(format!("kubectl not found; use KUBECONFIG={}", own.display()));
+        return Ok(format!("kubectl not found; use KUBECONFIG={}", paths::tilde(own)));
     };
     // some people keep ~/.kube/config as a link to a file in a dotfiles repo
     let target = std::fs::canonicalize(&target).unwrap_or(target);
@@ -150,7 +156,7 @@ fn merge_kubeconfig(kube_dir: &Path, own: &Path, ours: &str) -> Result<String, S
         return Err(format!("merging kubeconfig failed: {}", String::from_utf8_lossy(&merged.stderr).trim()));
     }
     write_private(&target, &String::from_utf8_lossy(&merged.stdout)).map_err(|e| e.to_string())?;
-    Ok(format!("added context cove to {}", target.display()))
+    Ok(format!("added context cove to {}", paths::tilde(&target)))
 }
 
 #[cfg(test)]

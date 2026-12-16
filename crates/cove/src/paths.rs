@@ -1,6 +1,14 @@
 //! Filesystem locations.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A path for people to read: the home folder shown as ~.
+pub fn tilde(p: &Path) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && p.starts_with(&h) => format!("~/{}", p.strip_prefix(&h).unwrap().display()),
+        _ => p.display().to_string(),
+    }
+}
 
 pub fn home() -> PathBuf {
     if let Ok(h) = std::env::var("COVE_HOME") {
