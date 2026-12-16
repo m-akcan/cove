@@ -1,0 +1,108 @@
+# Cove
+
+A tiny, fast, free Docker engine for Apple silicon Macs, built on its own VMM.
+
+Cove runs the real Docker Engine (29.x) in a minimal Linux VM. The VMM is
+written from scratch on Hypervisor.framework, so every layer can be tuned for
+idle cost. It's free for commercial use under Apache-2.0 OR MIT.
+
+```bash
+make guest   # kernel + rootfs + agent (builds in containers)
+make         # host binary, signed with the hypervisor entitlement
+target/release/cove start
+target/release/cove context        # creates the `cove` docker context (doesn't switch to it)
+docker --context cove run --rm hello-world
+```
+
+## Numbers
+
+These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
+`--memory 2048` and all host cores. OrbStack ran alongside, carrying the user's
+own 7 containers, so its idle figures are not a baseline and are left out.
+
+| | Cove |
+|---|---|
+| Cold start to `docker` ready | 0.73 s |
+| Idle memory (Activity Monitor / `phys_footprint`, Docker running, 0 containers) | ~236 MiB |
+| Idle CPU | ~0.5% of one core (0.3–0.45 s per minute) |
+
+`bench/run.sh <engine>`: medians and throughput, two runs each.
+
+| | Cove | OrbStack |
+|---|---|---|
+| `docker run --rm alpine true` | 288–308 ms | 274–278 ms |
+| Bind mount, 512 MB write | 950–980 MB/s | 890–1000 MB/s |
+| Bind mount, 512 MB read | 1300–1800 MB/s | 1150–1280 MB/s |
+| Bind mount, create 2000 small files | 250–260 ms | 160 ms |
+| Bind mount, read 2000 small files | 89 ms | 50–59 ms |
+| Bind mount, `rm -rf` 2000 files | 169 ms | 90 ms |
+| Container disk write, 512 MB | 890–940 MB/s | 680–950 MB/s |
+| Published port, sequential HTTP (curl from macOS) | 5.7–5.8 ms/req | 6.4–6.5 ms/req |
+
+Cove is at parity or ahead on bulk I/O and networking, and behind on
+small-file metadata over bind mounts. Docker Desktop and Colima were not
+measured.
+
+## Architecture
+
+```
+macOS                                         Linux guest (7.3.9, built-in only)
+┌──────────────────────────────┐              ┌───────────────────────────────┐
+│ cove (one process)           │              │ cove-agent (PID 1)            │
+│  VMM: HVF + in-kernel GICv3  │  virtio-mmio │  mounts, zram, tuning         │
+│  ├ virtio-blk  (EROFS root,  │◄────────────►│  dockerd + containerd + crun  │
+│  │   sparse ext4 data disk)  │              │  TCP/DNS proxy (nftables)     │
+│  ├ virtio-fs   (/Users ...)  │              │  docker.sock ↔ vsock bridge   │
+│  ├ virtio-vsock (all I/O)    │              │  idle page-cache reclaim      │
+│  ├ virtio-balloon (free page │              └───────────────────────────────┘
+│  │   reporting)              │
+│  └ virtio-rng                │
+│  docker.sock, ports, DNS     │
+└──────────────────────────────┘
+```
+
+* **Idle costs nothing.** With the in-kernel GIC, WFI and the virtual timer
+  never leave the macOS kernel. The agent, port forwarder and reaper block
+  instead of polling. Guest housekeeping is stretched out (`stat_interval`,
+  power-efficient workqueues, NO_HZ).
+* **Memory goes back to macOS.**
+  * Free page reporting returns freed guest blocks by remapping fresh
+    anonymous memory (`hv_vm_unmap` + `MAP_FIXED` + `hv_vm_map`). The
+    accounting is honest, unlike `MADV_FREE_REUSABLE`.
+  * The agent drops cold page cache 10 s after boot, then whenever the VM is
+    idle.
+  * macOS charges a page twice once both the guest and virtio DMA have
+    touched it. A gated `mprotect` cycle drops the host-side half: vCPUs are
+    paused and device threads drained, so it takes under 1 ms. The
+    experiment is in `crates/vmm/examples/memprobe.rs`.
+* **Networking without a NIC.**
+  * Container TCP and DNS are transparently proxied over vsock, and macOS
+    makes the outbound connections. That makes it VPN-friendly, and
+    `host.docker.internal` works.
+  * Published ports follow the Docker events stream.
+* **File sharing.** virtio-fs addresses macOS files through volfs
+  (`/.vol/<dev>/<ino>`), so there are no path tables and renames are free.
+  It uses FUSE no-open mode with a bounded per-inode fd cache, zero-copy
+  `preadv`/`pwritev`, adaptive queue polling, and negative dentry caching.
+  `/Users`, `/Volumes` and `/private` appear at the same paths in the VM.
+
+## Limitations (today)
+
+* **x86 images are not supported.** Rosetta for Linux is only available to
+  Virtualization.framework VMs, not to a custom Hypervisor.framework VMM.
+  qemu-user binfmt emulation is the planned (slow) fallback.
+* Requires macOS 15+ for the in-kernel GIC.
+* No GUI yet (phase 3); no native AI-agent sandboxes yet (phase 4).
+* Small-file metadata over bind mounts is slower than OrbStack's (see above).
+* Files are presented as root-owned inside the VM.
+
+## Debugging
+
+`cove exec <cmd>` runs a shell command in the VM. `cove ledger` dumps memory
+accounting. `COVE_LOG=debug` turns on debug logging. `COVE_TRACE_MEM=1`
+traces footprint during boot.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT](LICENSE-MIT), at your option.
