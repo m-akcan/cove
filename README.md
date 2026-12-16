@@ -23,7 +23,7 @@ default, and `cove status` shows when it is on.
 ## The app
 
 ```bash
-make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode needed)
+make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode; first build fetches SwiftTerm)
 open dist/Cove.app
 ```
 
@@ -56,7 +56,8 @@ Logs and stats stream only for the open tab.
 server on stdin/stdout. It lets an agent list containers and images, read
 logs, inspect, run, exec into, start, stop and remove containers on Cove. It
 talks to Cove's socket directly and leaves your docker context alone.
-`remove_container` is marked destructive, so clients ask before it runs.
+`exec` and `remove_container` are marked destructive. That is only a hint:
+whether a client asks before running them depends on the client and its settings.
 
 ```bash
 claude mcp add cove -- "$PWD/target/release/cove" mcp      # Claude Code
@@ -177,9 +178,10 @@ macOS                                         Linux guest (7.3.9, built-in only)
 
 `COVE_KERNEL_ARGS="cpuidle_haltpoll.force=1"` turns on guest halt polling
 (an arm64 port of Linux's cpuidle-haltpoll, `guest/kernel/0001-arm64-haltpoll.patch`):
-vCPUs spin briefly before halting. On a quiet Mac small-file work over bind
-mounts got about 25% faster, but idle CPU rose about 40%, `docker run` got
-slower, and with the Mac busy everything got much slower. It is off by default.
+vCPUs spin briefly before halting. In three runs with the Mac busy (load
+average 5 to 8), small-file work over bind mounts was about 25% faster in two
+and twice as slow in the third; idle CPU rose about 40% and `docker run` got
+slower. It is off by default. It has not been measured on an idle Mac.
 
 `cove exec <cmd>` runs a shell command in the VM. `cove ledger` dumps memory
 accounting. `COVE_LOG=debug` turns on debug logging. `COVE_TRACE_MEM=1`

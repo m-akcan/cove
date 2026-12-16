@@ -22,6 +22,9 @@ cp "$BIN" "$APP/Contents/MacOS/Cove"
 # case-insensitive volume. It finds the guest in ../Resources.
 cp "$ROOT/target/release/cove" "$APP/Contents/Helpers/cove"
 cp "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs" "$APP/Contents/Resources/"
+# SwiftTerm (MIT) is linked into the app: ship its license with it.
+mkdir -p "$APP/Contents/Resources/Licenses"
+cp .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/Licenses/SwiftTerm.txt"
 
 ICON=$(mktemp -d)/Cove.iconset
 mkdir -p "$ICON"

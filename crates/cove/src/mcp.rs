@@ -87,7 +87,7 @@ fn tools() -> Vec<Value> {
         tool("exec", "Run a command in a running container and return its output and exit code (no TTY, no stdin).",
              json!({"container": id, "command": {"type": "array", "items": {"type": "string"}},
                     "workdir": {"type": "string"}, "timeout_s": {"type": "integer", "description": "default 60"}}),
-             &["container", "command"], false, false),
+             &["container", "command"], false, true),
         tool("start_container", "Start a stopped container.", json!({"container": id}), &["container"], false, false),
         tool("stop_container", "Stop a running container.", json!({"container": id}), &["container"], false, false),
         tool("remove_container", "Remove a container (forcing a stop if it runs). Its volumes are kept.",
