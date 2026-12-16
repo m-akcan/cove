@@ -124,7 +124,8 @@ enum Snapshotter {
         print("containers: \(model.containers.map(\.name)) images: \(model.images.count) volumes: \(model.volumes.count)")
         let size = NSSize(width: 1120, height: 700)
         model.selectedContainer = model.containers.first { $0.name == select }?.id ?? model.containers.first(where: \.isRunning)?.id
-        ContainerTerminal.autoType = "echo typed-in-cove; uname -sm; stty size\r"
+        // COVE_SNAP_TYPE: what to type into the Terminal tab (for README shots)
+        ContainerTerminal.autoType = (ProcessInfo.processInfo.environment["COVE_SNAP_TYPE"] ?? "echo typed-in-cove; uname -sm; stty size") + "\r"
         for tab in DetailTab.allCases {
             model.detailTab = tab
             shoot("live-\(tab.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark, settle: tab == .terminal ? Double(ProcessInfo.processInfo.environment["COVE_SNAP_TERM_HOLD"] ?? "4") ?? 4 : tab == .stats ? 4 : 2)

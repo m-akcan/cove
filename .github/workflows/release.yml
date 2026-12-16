@@ -1,0 +1,143 @@
+# Builds Cove for release on a version tag (git tag v0.1.0 && git push --tags).
+#
+# The guest (kernel, agent, rootfs) needs Docker, which macOS runners don't
+# have, so it's built on an arm64 Linux runner and handed to the Mac job.
+#
+# With these repository secrets set, the Mac job signs with your Developer ID,
+# notarizes, and creates a DRAFT GitHub release for you to check and publish:
+#   COVE_CERT_P12        base64 of your "Developer ID Application" .p12
+#                        (base64 -i cert.p12 | pbcopy)
+#   COVE_CERT_PASSWORD   the .p12's password
+#   COVE_NOTARY_KEY_P8   contents of an App Store Connect API key (.p8)
+#   COVE_NOTARY_KEY_ID   that key's ID
+#   COVE_NOTARY_ISSUER   its issuer ID
+# Without them it makes an unsigned DMG and, for a tag, a DRAFT prerelease
+# with packaging/unsigned-release-notes.md (how to open an unsigned app).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  guest:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build guest kernel, agent and rootfs
+        env:
+          COVE_BUILD_CONTEXT: default
+        run: |
+          guest/kernel/build.sh
+          guest/agent/build.sh
+          guest/rootfs/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guest
+          path: |
+            guest/out/Image
+            guest/out/rootfs.erofs
+          if-no-files-found: error
+
+  mac:
+    needs: guest
+    runs-on: macos-15
+    env:
+      HAVE_CERT: ${{ secrets.COVE_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest
+          path: guest/out
+
+      # SwiftTerm needs Swift 6.2+; the image's default Xcode can be older
+      - name: Use the newest Xcode on the runner
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          swift --version
+
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          # v0.1.0, or a prerelease of it such as v0.1.0-rc.1
+          case "$GITHUB_REF_NAME" in
+            "v$v" | "v$v"-*) ;;
+            *) echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1 ;;
+          esac
+
+      - name: Import the signing certificate
+        if: env.HAVE_CERT == 'true'
+        env:
+          COVE_CERT_P12: ${{ secrets.COVE_CERT_P12 }}
+          COVE_CERT_PASSWORD: ${{ secrets.COVE_CERT_PASSWORD }}
+          COVE_NOTARY_KEY_P8: ${{ secrets.COVE_NOTARY_KEY_P8 }}
+        run: |
+          KC="$RUNNER_TEMP/release.keychain-db"
+          KC_PASS=$(openssl rand -base64 24)
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          printf '%s' "$COVE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$COVE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+          # add ours to the search list, keeping the existing ones
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          printf '%s' "$COVE_NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "COVE_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarize
+        if: env.HAVE_CERT == 'true'
+        env:
+          COVE_NOTARY_KEY_ID: ${{ secrets.COVE_NOTARY_KEY_ID }}
+          COVE_NOTARY_ISSUER: ${{ secrets.COVE_NOTARY_ISSUER }}
+        run: make release
+
+      - name: Build an unsigned test DMG
+        if: env.HAVE_CERT != 'true'
+        env:
+          COVE_SIGN_IDENTITY: "-"
+        run: make release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cove-dmg
+          path: |
+            dist/Cove-*.dmg
+            dist/Cove-*.dmg.sha256
+            dist/cove.rb
+
+      - name: Create a draft release
+        if: env.HAVE_CERT == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $pre --generate-notes \
+            --title "Cove ${GITHUB_REF_NAME#v}" \
+            dist/Cove-*.dmg dist/Cove-*.dmg.sha256 dist/cove.rb
+
+      - name: Create a draft unsigned prerelease
+        if: env.HAVE_CERT != 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease \
+            --title "Cove ${GITHUB_REF_NAME#v} (unsigned)" \
+            --notes-file packaging/unsigned-release-notes.md \
+            dist/Cove-*.dmg dist/Cove-*.dmg.sha256
+
+      - name: Remove the signing keychain
+        if: always() && env.HAVE_CERT == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8"

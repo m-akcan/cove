@@ -2,9 +2,8 @@
 # Builds the read-only EROFS root filesystem for the Cove VM.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-CTX="${COVE_BUILD_CONTEXT:-orbstack}"
 [ -f "$ROOT/guest/out/cove-agent" ] || "$ROOT/guest/agent/build.sh"
-docker --context "$CTX" run --rm \
+docker ${COVE_BUILD_CONTEXT:+--context "$COVE_BUILD_CONTEXT"} run --rm \
   -v "$ROOT/guest/rootfs:/cfg:ro" -v "$ROOT/guest/out:/out" alpine:3.25 sh -euc '
     apk add --no-cache erofs-utils >/dev/null
     mkdir /rootfs

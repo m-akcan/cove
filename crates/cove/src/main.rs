@@ -125,13 +125,13 @@ fn start(args: &[String]) {
     let _ = std::io::stdout().flush();
     loop {
         if let Ok(Some(st)) = child.try_wait() {
-            println!("\ncove exited early ({st}); see {}", paths::log_dir().join("cove.log").display());
+            println!("\ncove exited early ({st}); see {}", paths::tilde(&paths::log_dir().join("cove.log")));
             std::process::exit(1);
         }
         if let Some(s) = ctl("status") {
             if s["ready"].as_bool() == Some(true) {
                 println!("— ready in {:.2}s", t.elapsed().as_secs_f64());
-                println!("docker socket: {}", paths::docker_sock().display());
+                println!("docker socket: {}", paths::tilde(&paths::docker_sock()));
                 println!("try:  docker --context cove run --rm hello-world   (create the context with `cove context`)");
                 return;
             }

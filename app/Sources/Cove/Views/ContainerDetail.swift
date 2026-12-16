@@ -147,7 +147,7 @@ struct ContainerDetail: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(container.name)
+                    Text(container.kubePod ?? container.name)  // pods: the pod, not k8s_…_0
                         .font(.system(size: 18, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)

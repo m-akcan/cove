@@ -208,7 +208,7 @@ fn k8s_on(shared: Arc<Shared>) {
             if matches!(st.k8s.as_str(), "starting" | "running" | "downloading") {
                 return;
             }
-            st.k8s = "downloading".into();
+            st.k8s = if k8s::cached() { "starting" } else { "downloading" }.into();
             st.k8s_error = None;
         }
         match k8s::binary() {

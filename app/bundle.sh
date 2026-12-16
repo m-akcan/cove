@@ -1,12 +1,22 @@
 #!/bin/sh
 # Assemble Cove.app: the SwiftUI app, the engine (signed with the hypervisor
 # entitlement) and the guest kernel + rootfs. No Xcode needed.
+#
+# COVE_SIGN_IDENTITY: codesign identity, "-" (default) signs for this Mac
+# only; a "Developer ID Application: …" identity makes a build others can
+# run once notarized (see scripts/release.sh).
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
 OUT=${OUT:-$ROOT/dist}
 APP=$OUT/Cove.app
-VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/crates/cove/Cargo.toml" | head -1)
+VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
+[ -n "$VERSION" ] || { echo "no version in Cargo.toml"; exit 1; }
+IDENTITY=${COVE_SIGN_IDENTITY:--}
+# hardened runtime always, so local builds behave like released ones;
+# a secure timestamp only with a real identity (notarization requires it)
+SIGN="--force --options runtime"
+[ "$IDENTITY" = "-" ] || SIGN="$SIGN --timestamp"
 
 for f in "$ROOT/target/release/cove" "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs"; do
     [ -f "$f" ] || { echo "missing $f (run make, make guest)"; exit 1; }
@@ -58,7 +68,9 @@ PLIST
 
 # Inside out: the engine keeps its entitlement; the bundle seal covers it
 # without re-signing (no --deep).
-codesign -f -s - --entitlements "$ROOT/entitlements.plist" "$APP/Contents/Helpers/cove"
-codesign -f -s - "$APP"
+# shellcheck disable=SC2086 # $SIGN is a list of flags
+codesign $SIGN -s "$IDENTITY" --entitlements "$ROOT/entitlements.plist" "$APP/Contents/Helpers/cove"
+# shellcheck disable=SC2086
+codesign $SIGN -s "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 echo "$APP"
