@@ -89,9 +89,45 @@ fn ctl(cmd: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&line).ok()
 }
 
+/// The engine's pid, from cove.pid. The file outlives the engine when it is
+/// killed or the Mac loses power, and after a reboot its pid can belong to
+/// any other process: then the file is stale, so remove it.
 fn running_pid() -> Option<i32> {
-    let pid: i32 = std::fs::read_to_string(paths::pid_file()).ok()?.trim().parse().ok()?;
-    (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+    let file = paths::pid_file();
+    let pid: i32 = std::fs::read_to_string(&file).ok()?.trim().parse().ok()?;
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return None;
+    }
+    let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    if is_engine(pid, written) {
+        return Some(pid);
+    }
+    let _ = std::fs::remove_file(&file);
+    None
+}
+
+/// Whether `pid` is a cove engine that wrote cove.pid at `written`: its
+/// executable is named `cove` (the app itself is `Cove`), and it started no
+/// later than the file was written (the daemon writes it after starting).
+fn is_engine(pid: i32, written: Option<std::time::SystemTime>) -> bool {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    if n <= 0 {
+        return false;
+    }
+    let exe = std::path::Path::new(std::str::from_utf8(&path[..n as usize]).unwrap_or(""));
+    if exe.file_name().and_then(|f| f.to_str()) != Some("cove") {
+        return false;
+    }
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    let (true, Some(written)) = (got == size, written) else {
+        return true; // named cove; can't tell when it started
+    };
+    let started = std::time::UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec);
+    // whole seconds: allow the second the daemon started in
+    started <= written + Duration::from_secs(1)
 }
 
 fn mib(b: u64) -> String {
