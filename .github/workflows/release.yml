@@ -55,6 +55,13 @@ jobs:
           name: guest
           path: guest/out
 
+      # SwiftTerm needs Swift 6.2+; the image's default Xcode can be older
+      - name: Use the newest Xcode on the runner
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          swift --version
+
       - name: Check the tag matches Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
