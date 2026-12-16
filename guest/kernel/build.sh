@@ -14,6 +14,7 @@ docker --context "$CTX" run --rm \
     [ -f linux-$KVER.tar.xz ] || wget -q https://cdn.kernel.org/pub/linux/kernel/v${KVER%%.*}.x/linux-$KVER.tar.xz
     rm -rf /tmp/linux && mkdir /tmp/linux && tar -xJf linux-$KVER.tar.xz -C /tmp/linux --strip-components=1
     cd /tmp/linux
+    for p in /cfg/*.patch; do [ -f "$p" ] && patch -s -p1 < "$p"; done
     KCONFIG_ALLCONFIG=/cfg/cove.config make -s allnoconfig
     # report any requested option that did not stick
     grep -E "^CONFIG_" /cfg/cove.config | while IFS== read k v; do

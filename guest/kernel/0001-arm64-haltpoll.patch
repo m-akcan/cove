@@ -1,0 +1,78 @@
+diff -ru a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+--- a/arch/arm64/Kconfig	2026-12-16 13:17:32
++++ b/arch/arm64/Kconfig	2026-12-16 13:17:32
+@@ -264,6 +264,9 @@
+ 	help
+ 	  ARM 64-bit (AArch64) Linux support.
+ 
++config ARCH_HAS_CPU_RELAX
++	def_bool y
++
+ config RUSTC_SUPPORTS_ARM64
+ 	def_bool y
+ 	depends on CPU_LITTLE_ENDIAN
+diff -ru a/drivers/cpuidle/Kconfig b/drivers/cpuidle/Kconfig
+--- a/drivers/cpuidle/Kconfig	2026-12-16 13:17:32
++++ b/drivers/cpuidle/Kconfig	2026-12-16 13:17:32
+@@ -35,7 +35,7 @@
+ 
+ config CPU_IDLE_GOV_HALTPOLL
+ 	bool "Haltpoll governor (for virtualized systems)"
+-	depends on KVM_GUEST
++	depends on KVM_GUEST || ARM64
+ 	help
+ 	  This governor implements haltpoll idle state selection, to be
+ 	  used in conjunction with the haltpoll cpuidle driver, allowing
+@@ -78,7 +78,7 @@
+ 
+ config HALTPOLL_CPUIDLE
+ 	tristate "Halt poll cpuidle driver"
+-	depends on X86 && KVM_GUEST
++	depends on (X86 && KVM_GUEST) || ARM64
+ 	select CPU_IDLE_GOV_HALTPOLL
+ 	default y
+ 	help
+diff -ru a/drivers/cpuidle/cpuidle-haltpoll.c b/drivers/cpuidle/cpuidle-haltpoll.c
+--- a/drivers/cpuidle/cpuidle-haltpoll.c	2026-12-16 13:17:32
++++ b/drivers/cpuidle/cpuidle-haltpoll.c	2026-12-16 13:21:17
+@@ -95,7 +95,11 @@
+ 
+ static bool haltpoll_want(void)
+ {
++#ifdef CONFIG_X86
+ 	return kvm_para_has_hint(KVM_HINTS_REALTIME) || force;
++#else
++	return force;
++#endif
+ }
+ 
+ static int __init haltpoll_init(void)
+@@ -103,11 +107,14 @@
+ 	int ret;
+ 	struct cpuidle_driver *drv = &haltpoll_driver;
+ 
++#ifdef CONFIG_X86
+ 	/* Do not load haltpoll if idle= is passed */
+ 	if (boot_option_idle_override != IDLE_NO_OVERRIDE)
+ 		return -ENODEV;
++#endif
+ 
+-	if (!kvm_para_available() || !haltpoll_want())
++	/* arm64 guests have no KVM hint to read: only cpuidle_haltpoll.force=1 */
++	if ((IS_ENABLED(CONFIG_X86) && !kvm_para_available()) || !haltpoll_want())
+ 		return -ENODEV;
+ 
+ 	cpuidle_poll_state_init(drv);
+diff -ru a/drivers/cpuidle/governors/haltpoll.c b/drivers/cpuidle/governors/haltpoll.c
+--- a/drivers/cpuidle/governors/haltpoll.c	2026-12-16 13:26:12
++++ b/drivers/cpuidle/governors/haltpoll.c	2026-12-16 13:26:12
+@@ -146,7 +146,8 @@
+ 
+ static int __init init_haltpoll(void)
+ {
+-	if (kvm_para_available())
++	/* arm64: registered unconditionally; the driver is opt-in (force=1) */
++	if (!IS_ENABLED(CONFIG_X86) || kvm_para_available())
+ 		return cpuidle_register_governor(&haltpoll_governor);
+ 
+ 	return 0;
