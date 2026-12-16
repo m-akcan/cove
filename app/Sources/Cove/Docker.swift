@@ -237,6 +237,32 @@ final class DockerClient: @unchecked Sendable {
         }, onEnd: onEnd)
     }
 
+    /// `docker pull`: progress lines go to `onProgress`; an error reported
+    /// inside the stream (registry refused, no such tag) ends it as a failure.
+    func pull(_ ref: ImageRef, platform: String?, onProgress: @escaping @Sendable ([String: Any]) -> Void,
+              onEnd: @escaping @Sendable (Error?) -> Void) -> UnixHTTP.Stream {
+        let q = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
+        var path = "/images/create?fromImage=\(q(ref.repository))&tag=\(q(ref.tag))"
+        if let platform { path += "&platform=\(q(platform))" }
+        let splitter = Locked(LineSplitter())
+        let failure = Locked<String?>(nil)
+        return http.stream(path, method: "POST", onData: { d in
+            splitter.with { s in
+                s.feed(d) { line in
+                    guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+                    if let e = obj["error"] as? String { failure.with { $0 = e } }
+                    onProgress(obj)
+                }
+            }
+        }, onEnd: { err in
+            if err == nil, let msg = failure.with({ $0 }) {
+                onEnd(UnixHTTP.HTTPError(status: 0, message: msg))
+            } else {
+                onEnd(err)
+            }
+        })
+    }
+
     func stats(_ id: String, onSample: @escaping @Sendable (StatsSample) -> Void, onEnd: @escaping @Sendable (Error?) -> Void) -> UnixHTTP.Stream {
         let splitter = Locked(LineSplitter())
         return http.stream("/containers/\(id)/stats?stream=1", onData: { d in
@@ -248,6 +274,34 @@ final class DockerClient: @unchecked Sendable {
                 }
             }
         }, onEnd: onEnd)
+    }
+}
+
+/// An image reference split the way the Engine API wants it.
+struct ImageRef: Equatable, Sendable {
+    var repository: String
+    /// a tag, or a digest (sha256:…)
+    var tag: String
+
+    /// "alpine", "alpine:3.20", "ghcr.io/org/app:1", "localhost:5000/x",
+    /// "redis@sha256:…". nil for an empty or malformed reference.
+    init?(_ s: String) {
+        let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !s.contains(" ") else { return nil }
+        if let at = s.firstIndex(of: "@") {
+            repository = String(s[..<at])
+            tag = String(s[s.index(after: at)...])
+        } else {
+            let lastSlash = s.lastIndex(of: "/") ?? s.startIndex
+            if let colon = s[lastSlash...].lastIndex(of: ":") {
+                repository = String(s[..<colon])
+                tag = String(s[s.index(after: colon)...])
+            } else {
+                repository = s
+                tag = "latest"
+            }
+        }
+        if repository.isEmpty || tag.isEmpty || repository.hasSuffix("/") { return nil }
     }
 }
 

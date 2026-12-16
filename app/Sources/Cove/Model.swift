@@ -357,6 +357,31 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// `docker build` in Terminal, against Cove's engine.
+    func buildInTerminal(folder: URL, tag: String) {
+        let q = { (s: String) in "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = """
+        #!/bin/sh
+        export DOCKER_HOST=unix://\(CovePaths.dockerSocket.path)
+        export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+        cd \(q(folder.path)) || exit 1
+        clear
+        echo "docker build -t \(tag) ."
+        docker build -t \(q(tag)) .
+        echo
+        echo "Press Return to close."
+        read _
+        """
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cove-build-\(UUID().uuidString.prefix(8)).command")
+        do {
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            NSWorkspace.shared.open(url)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func openPort(_ p: PortBinding) {
         guard let port = p.publicPort, let url = URL(string: "http://localhost:\(port)") else { return }
         NSWorkspace.shared.open(url)
