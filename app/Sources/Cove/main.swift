@@ -48,10 +48,24 @@ enum Snapshotter {
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.backgroundColor = .windowBackgroundColor
         win.contentView = host
-        win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        // Views that render on the display link (the terminal) need an
+        // on-screen window; keep it nearly transparent.
+        if ProcessInfo.processInfo.environment["COVE_SNAP_ONSCREEN"] != nil {
+            win.setFrameOrigin(NSPoint(x: 40, y: 40))
+            win.level = .floating  // occluded terminals stop drawing
+        } else {
+            win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        }
         win.orderFront(nil)
         wait(settle)
         host.layoutSubtreeIfNeeded()
+        if ProcessInfo.processInfo.environment["COVE_SNAP_ONSCREEN"] != nil {
+            // what the window server actually shows
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l\(win.windowNumber)", dir.appendingPathComponent("\(name)\(dark ? "-dark" : "")-screen.png").path]
+            try? p.run(); p.waitUntilExit()
+        }
         // Render the whole window layer tree (frame view included) so
         // backgrounds drawn by layers show up, which cacheDisplay misses.
         let frameView = win.contentView!.superview!
@@ -75,13 +89,21 @@ enum Snapshotter {
         let url = dir.appendingPathComponent("\(name)\(dark ? "-dark" : "").png")
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         win.orderOut(nil)
+        win.contentView = nil  // tear the views down, as closing a window would
         print(url.path)
     }
 
 
     static func wait(_ seconds: Double, until done: () -> Bool = { false }) {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        while Date() < end && !done() {
+            // pump AppKit events too, like NSApp.run(): window visibility
+            // (occlusion) arrives as events, and the terminal only draws
+            // while its window is visible
+            if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) {
+                NSApp.sendEvent(e)
+            }
+        }
     }
 
     /// Real engine, real data: exercises start, the events stream, logs and stats.
@@ -105,12 +127,13 @@ enum Snapshotter {
         ContainerTerminal.autoType = "echo typed-in-cove; uname -sm; stty size\r"
         for tab in DetailTab.allCases {
             model.detailTab = tab
-            shoot("live-\(tab.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark, settle: tab == .stats || tab == .terminal ? 4 : 2)
+            shoot("live-\(tab.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark, settle: tab == .terminal ? Double(ProcessInfo.processInfo.environment["COVE_SNAP_TERM_HOLD"] ?? "4") ?? 4 : tab == .stats ? 4 : 2)
         }
         for pane in [Pane.images, .volumes, .engine] {
             model.section = pane
             shoot("live-\(pane.rawValue.lowercased())", size: size, RootView(), model: model, dir: dir, dark: dark)
         }
+        ExecSession.closeAllNow()
         shoot("live-menubar", size: NSSize(width: 300, height: 420), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
 
