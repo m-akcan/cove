@@ -3,6 +3,8 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closing the window keeps Cove in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// Docker would leave open terminal shells running in their containers.
+    func applicationWillTerminate(_ notification: Notification) { ExecSession.closeAllNow() }
 }
 
 struct CoveApp: App {

@@ -134,7 +134,25 @@ fn tune() {
     }
 }
 
+/// Follow the host's clock. The guest counter runs off the same crystal as
+/// the Mac, but macOS also applies NTP corrections, so the two drift apart
+/// by up to a few hundred ppm. Small offsets are slewed (the BSD adjtime(2)
+/// way: the clock runs up to 0.05% fast or slow until it catches up, never
+/// backwards); large ones (boot, host sleep) are stepped.
 fn set_time(unix_ns: u64) {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+    let guest_ns = now.tv_sec as i128 * 1_000_000_000 + now.tv_nsec as i128;
+    let offset_us = ((unix_ns as i128 - guest_ns) / 1000) as i64;
+    if offset_us.abs() < 500_000 {
+        // ADJ_OFFSET_SINGLESHOT: the kernel slews at most 500 us per second
+        let mut tx: libc::timex = unsafe { std::mem::zeroed() };
+        tx.modes = 0x8001;
+        tx.offset = offset_us as _;
+        if unsafe { libc::adjtimex(&mut tx) } >= 0 {
+            return;
+        }
+    }
     let ts = libc::timespec { tv_sec: (unix_ns / 1_000_000_000) as _, tv_nsec: (unix_ns % 1_000_000_000) as _ };
     unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
 }
@@ -198,7 +216,19 @@ fn reclaim(force: bool) {
             sys::write_file("/sys/fs/cgroup/memory.reclaim", &format!("{amount} swappiness=0"));
         }
         sys::write_file("/proc/sys/vm/compact_memory", "1");
+    } else if fragmented_free() > 32 << 20 {
+        // Free memory left in pieces smaller than the reporting size can't be
+        // handed back; compaction joins it into reportable blocks.
+        sys::write_file("/proc/sys/vm/compact_memory", "1");
     }
+}
+
+/// Free bytes in blocks below the free-page-reporting order (5 = 128 KiB).
+fn fragmented_free() -> u64 {
+    let Ok(s) = std::fs::read_to_string("/proc/buddyinfo") else { return 0 };
+    s.lines()
+        .flat_map(|l| l.split_whitespace().skip(4).take(5).enumerate().map(|(o, n)| n.parse::<u64>().unwrap_or(0) * (4096 << o)))
+        .sum()
 }
 
 fn cpu_idle() -> bool {

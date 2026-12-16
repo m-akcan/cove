@@ -32,6 +32,8 @@ pub struct Options {
     pub cpus: usize,
     pub mem_mb: u64,
     pub disk_gb: u64,
+    /// `--fast-disk`: flushes use fsync() instead of F_BARRIERFSYNC
+    pub fast_disk: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +46,7 @@ struct Status {
 
 struct Shared {
     started: Instant,
+    fast_disk: bool,
     status: Mutex<Status>,
     control: Mutex<Option<UnixStream>>,
     stats_waiters: Mutex<Vec<std::sync::mpsc::Sender<Value>>>,
@@ -340,8 +343,19 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                         if let Some(m) = shared.mem.lock().unwrap().as_ref() {
                             v["guest_resident_mib"] = json!(m.resident_bytes() >> 20);
                         }
+                        {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            use vmm::virtio::blk;
+                            v["disk_flushes"] = json!(blk::FLUSHES.load(Relaxed));
+                            v["disk_flush_ms"] = json!(blk::FLUSH_NS.load(Relaxed) / 1_000_000);
+                            use vmm::virtio::fs;
+                            v["fs_wakeups"] = json!(fs::FS_WAKEUPS.load(Relaxed));
+                            v["fs_batches"] = json!(fs::FS_BATCHES.load(Relaxed));
+                            v["fs_poll_hits"] = json!(fs::FS_POLL_HITS.load(Relaxed));
+                        }
                         if let Some(f) = shared.fs.lock().unwrap().as_ref() {
                             v["fs_ops"] = json!(f.op_histogram().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+                            v["fs_op_us"] = json!(f.op_micros().into_iter().collect::<std::collections::BTreeMap<_, _>>());
                         }
                         v
                     }
@@ -360,6 +374,7 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                             "ports": st.ports.iter().map(|p| format!("{}:{}/{}", p.0, p.1, p.2)).collect::<Vec<_>>(),
                             "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
                             "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
+                            "fast_disk": shared.fast_disk,
                         })
                     }
                     "stats" => {
@@ -387,11 +402,16 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
 fn clock_watch(shared: Arc<Shared>) {
     let sleep_offset = || unsafe { hvf::mach_continuous_time() - hvf::mach_absolute_time() };
     let mut last = sleep_offset();
+    let mut tick = 0u32;
     loop {
         std::thread::sleep(Duration::from_secs(30));
+        tick += 1;
         let now = sleep_offset();
         if now.abs_diff(last) > hvf::timebase_hz() {
             log::info!("host woke from sleep; resyncing guest clock");
+            shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
+        } else if tick % 4 == 0 {
+            // every 2 minutes: the guest slews toward the Mac's NTP-disciplined clock
             shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
         }
         last = now;
@@ -425,6 +445,7 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     let (balloon, balloon_stats) = Balloon::new();
     let shared = Arc::new(Shared {
         started: Instant::now(),
+        fast_disk: opts.fast_disk,
         status: Mutex::new(Status::default()),
         control: Mutex::new(None),
         stats_waiters: Mutex::new(Vec::new()),
@@ -448,12 +469,19 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     };
     let cmdline = format!(
         "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/cove-agent quiet loglevel=4 \
-         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1"
+         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise workqueue.power_efficient=1 \
+         page_reporting.page_reporting_order=5{}",
+        // COVE_KERNEL_ARGS: test knob, appended as-is (e.g. cove.gogc=50)
+        std::env::var("COVE_KERNEL_ARGS").map(|a| format!(" {a}")).unwrap_or_default()
     );
     let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
     *shared.mem.lock().unwrap() = Some(vm.memory());
     vm.add_virtio(Box::new(Blk::open(&rootfs, true, "cove-root")?));
-    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "cove-data")?));
+    let sync = if opts.fast_disk { vmm::virtio::blk::SyncMode::Fsync } else { vmm::virtio::blk::SyncMode::Barrier };
+    if opts.fast_disk {
+        log::warn!("--fast-disk: guest disk flushes use fsync(); a sudden power cut can corrupt the data disk");
+    }
+    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "cove-data")?.with_sync(sync)));
     let (vsock, handle) = Vsock::new(GUEST_CID, Arc::new(Backend { shared: shared.clone() }));
     vm.add_virtio(Box::new(vsock));
     if std::env::var_os("COVE_NO_BALLOON").is_none() {
@@ -522,6 +550,15 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
             let mut wait = every;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(wait));
+                // Buffers that grew during a burst (virtio-fs, vsock) stay in
+                // malloc's free lists and go cold; hand those pages back.
+                unsafe extern "C" {
+                    fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+                }
+                let relieved = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                if relieved > 0 {
+                    log::debug!("malloc pressure relief: {} KiB", relieved >> 10);
+                }
                 let (before, compressed) = footprint_and_compressed();
                 // pages macOS compressed are charged but not resident: not ours to trim
                 if before < m.resident_bytes() + compressed + threshold {

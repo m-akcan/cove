@@ -111,6 +111,7 @@ struct EngineScreen: View {
     @EnvironmentObject var monitor: EngineMonitor
     @AppStorage("memoryMiB") private var memoryMiB = 0
     @AppStorage("cpus") private var cpus = 0
+    @AppStorage("fastDisk") private var fastDisk = false
 
     private let hostCores = ProcessInfo.processInfo.activeProcessorCount
     private let hostMemMiB = Int(ProcessInfo.processInfo.physicalMemory >> 20)
@@ -132,6 +133,10 @@ struct EngineScreen: View {
                         Metric(title: "CPU time", value: "\(s.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) s", caption: "total, all vCPUs")
                         Metric(title: "Uptime", value: Fmt.duration(s.uptime), caption: "booted in \(s.bootMs) ms")
                         Metric(title: "Published ports", value: "\(s.ports.count)", caption: s.ports.prefix(2).joined(separator: ", "))
+                    }
+                    if s.fastDisk {
+                        Label("Fast disk is on. A sudden power cut can damage Docker's disk.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout).foregroundStyle(.orange)
                     }
                     HStack(spacing: 8) {
                         Button { model.reclaim() } label: { Label("Reclaim Memory Now", systemImage: "arrow.down.circle") }
@@ -173,6 +178,23 @@ struct EngineScreen: View {
                             }
                             .labelsHidden()
                             .frame(width: 160)
+                        }
+                        GridRow(alignment: .top) {
+                            Text("Fast disk")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Toggle("", isOn: Binding(get: { fastDisk }, set: { on in
+                                    if on {
+                                        model.confirm("Turn on fast disk?",
+                                                      "Containers start 20 to 35% faster. If your Mac loses power suddenly (not a crash or a restart), Docker's disk can be damaged, and images, containers and volumes in Cove may be lost.",
+                                                      button: "Turn On") { fastDisk = true }
+                                    } else {
+                                        fastDisk = false
+                                    }
+                                }))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                                Text("Faster container starts. Risky only if the Mac loses power suddenly.")
+                                    .font(.caption).foregroundStyle(.tertiary)
+                            }
                         }
                     }
                     .font(.system(size: 13))

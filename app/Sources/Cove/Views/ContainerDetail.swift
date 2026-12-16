@@ -97,6 +97,15 @@ struct ContainerDetail: View {
                 switch tab {
                 case .logs: LogsView(store: store, running: container.isRunning)
                 case .stats: StatsView(store: store, running: container.isRunning)
+                case .terminal:
+                    if container.isRunning, !model.isFixture {
+                        // a fresh shell per container; ends when the tab closes
+                        ContainerTerminal(containerID: container.id, http: model.docker.http)
+                            .id(container.id)
+                            .padding(.leading, 8)
+                    } else {
+                        Placeholder(symbol: "terminal", title: "Not running", detail: "Start the container to open a shell in it.")
+                    }
                 case .info: InfoView(container: container, details: store.details)
                 }
             }
@@ -128,7 +137,7 @@ struct ContainerDetail: View {
         case .stats:
             store.stopLogs()
             if container.isRunning { store.startStats(container, docker: model.docker) }
-        case .info:
+        case .info, .terminal:
             store.stopLogs()
             store.stopStats()
         }
@@ -182,7 +191,7 @@ struct ContainerDetail: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
+                .frame(width: 300)
                 Spacer()
                 PortChips(ports: container.publishedPorts)
             }

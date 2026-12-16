@@ -14,15 +14,23 @@ target/release/cove context        # creates the `cove` docker context (doesn't 
 docker --context cove run --rm hello-world
 ```
 
+`cove start --fast-disk` makes container starts 20–35% faster: a `docker run`
+makes about 84 disk flushes, and this option lets macOS skip the write-ordering
+barrier on each. The cost: if the Mac loses power suddenly (not a crash or a
+restart), Docker's disk in Cove can be damaged, including volumes. It is off by
+default, and `cove status` shows when it is on.
+
 ## The app
 
 ```bash
-make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode needed)
+make app            # dist/Cove.app: SwiftUI app + engine + guest (no Xcode; first build fetches SwiftTerm)
 open dist/Cove.app
 ```
 
 A native SwiftUI window shows containers grouped by compose project, with
-live logs, stats and info. It also lists images and volumes, and an engine
+live logs, stats, a terminal and info. The terminal opens a shell in the
+container through the Docker API (no docker CLI needed), using
+[SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for emulation. It also lists images and volumes, and an engine
 page has memory numbers and resource limits. A menu bar item shows engine
 state and running containers. The app talks only to Cove's own socket and
 never changes your docker context. Quitting the app leaves the engine
@@ -42,6 +50,21 @@ The container list updates from the Docker events stream.
 Engine numbers are polled only while a window or the menu is visible.
 Logs and stats stream only for the open tab.
 
+## AI agents
+
+`cove mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin/stdout. It lets an agent list containers and images, read
+logs, inspect, run, exec into, start, stop and remove containers on Cove. It
+talks to Cove's socket directly and leaves your docker context alone.
+`exec` and `remove_container` are marked destructive. That is only a hint:
+whether a client asks before running them depends on the client and its settings.
+
+```bash
+claude mcp add cove -- "$PWD/target/release/cove" mcp      # Claude Code
+```
+
+Other MCP clients take the same command: `cove mcp`.
+
 ## Numbers
 
 These were measured on an M4 (10 cores, 16 GB) running macOS 27.2, with Cove at
@@ -50,27 +73,35 @@ own 7 containers, so its idle figures are not a baseline and are left out.
 
 | | Cove |
 |---|---|
-| Cold start to `docker` ready | 0.6–0.75 s |
+| Cold start to `docker` ready | 0.3 s (0.77 s before the HZ=1000 kernel) |
 | Idle memory (Activity Monitor / `phys_footprint`, Docker running, 0 containers) | ~236 MiB at `--memory 2048`, ~343 MiB at the default 4096 |
 | Idle CPU | ~0.5% of one core (0.3–0.45 s per minute) |
 | Data disk on the Mac after boot plus 2 image pulls | 250 MiB (sparse, TRIM-backed) |
 
 `make bench ENGINE=cove|orbstack` (`bench/run.sh`) reports medians and
-throughput; each figure below covers two runs.
+throughput. OrbStack figures cover two runs. Cove figures are from one run on an otherwise quiet Mac after the HZ=1000
+kernel; the `docker run` range adds a 12-run median. Six later runs with the
+Mac busy (load average about 4) were slower in every row: `docker run`
+131–148 ms, small files up to 360/140/280 ms, bind read 3480–3760 MB/s.
+The HTTP row is mostly `curl` start-up: the same loop against a server on
+the Mac itself took 8.4 ms per request at that load.
 
 | | Cove | OrbStack |
 |---|---|---|
-| `docker run --rm alpine true` | 288–308 ms | 274–278 ms |
-| Bind mount, 512 MB write | 950–980 MB/s | 890–1000 MB/s |
-| Bind mount, 512 MB read | 1300–1800 MB/s | 1150–1280 MB/s |
+| `docker run --rm alpine true` | 109–122 ms | 274–278 ms |
+| Bind mount, 512 MB write | 1310 MB/s | 890–1000 MB/s |
+| Bind mount, 512 MB read | 3850 MB/s | 1150–1280 MB/s |
 | Bind mount, create 2000 small files | 250–260 ms | 160 ms |
-| Bind mount, read 2000 small files | 89 ms | 50–59 ms |
+| Bind mount, read 2000 small files | 70 ms | 50–59 ms |
 | Bind mount, `rm -rf` 2000 files | 169 ms | 90 ms |
-| Container disk write, 512 MB | 890–940 MB/s | 680–950 MB/s |
+| Container disk write, 512 MB | 1270 MB/s | 680–950 MB/s |
 | Published port, sequential HTTP (curl from macOS) | 5.7–5.8 ms/req | 6.4–6.5 ms/req |
 
-Cove is at parity or ahead on bulk I/O and networking, and behind on
-small-file metadata over bind mounts. Docker Desktop and Colima were not
+Cove is ahead on container start, bulk I/O and networking, and behind on
+small-file metadata over bind mounts.
+
+After a burst (the benchmark above), the engine's memory settles to 310 MiB
+within 4 minutes; before the free-memory changes it held 441 MiB. Docker Desktop and Colima were not
 measured.
 
 ## Architecture
@@ -138,13 +169,19 @@ macOS                                         Linux guest (7.3.9, built-in only)
   about 1 s, but file watchers inside containers need polling mode.
 * Small-file metadata over bind mounts is slower than OrbStack's (see above).
 * Requires macOS 15+ for the in-kernel GIC.
-* The app has no in-app terminal yet (Shell opens Terminal.app), no image
-  pull/build UI, no local domains or HTTPS, and no native AI-agent sandboxes
-  yet (phase 4).
+* The app has no image pull/build UI, no local domains or HTTPS, and no
+  Kubernetes yet.
 * Known TODO: vsock RX scheduling isn't round-robin yet, so one very busy
   connection can delay others.
 
 ## Debugging
+
+`COVE_KERNEL_ARGS="cpuidle_haltpoll.force=1"` turns on guest halt polling
+(an arm64 port of Linux's cpuidle-haltpoll, `guest/kernel/0001-arm64-haltpoll.patch`):
+vCPUs spin briefly before halting. In three runs with the Mac busy (load
+average 5 to 8), small-file work over bind mounts was about 25% faster in two
+and twice as slow in the third; idle CPU rose about 40% and `docker run` got
+slower. It is off by default. It has not been measured on an idle Mac.
 
 `cove exec <cmd>` runs a shell command in the VM. `cove ledger` dumps memory
 accounting. `COVE_LOG=debug` turns on debug logging. `COVE_TRACE_MEM=1`

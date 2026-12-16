@@ -38,6 +38,7 @@ struct EngineStatus: Sendable, Equatable {
     var guestResident: Int64
     var guestRAM: Int64
     var ports: [String]
+    var fastDisk = false
 
     init(json: [String: Any]) {
         func i(_ k: String) -> Int64 { (json[k] as? NSNumber)?.int64Value ?? 0 }
@@ -51,6 +52,7 @@ struct EngineStatus: Sendable, Equatable {
         guestResident = i("guest_resident_bytes")
         guestRAM = i("guest_ram_bytes")
         ports = json["ports"] as? [String] ?? []
+        fastDisk = json["fast_disk"] as? Bool ?? false
     }
 
     init(ready: Bool, bootMs: Int, uptime: Int, pid: Int, footprint: Int64, cpuSeconds: Double, returned: Int64, guestResident: Int64, guestRAM: Int64, ports: [String]) {
@@ -70,6 +72,19 @@ enum EngineControl {
     }
 
     static func sendSync(_ cmd: String, timeout: Int) -> [String: Any]? {
+        guard let out = lineRequest(CovePaths.controlSocket, cmd, timeout: timeout, untilNewline: true) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: out)) as? [String: Any]
+    }
+
+    /// Run a shell command in the VM itself (not in a container), like
+    /// `cove exec`. Blocks until it finishes; returns its output.
+    @discardableResult
+    static func vmShell(_ cmd: String, timeout: Int = 10) -> String? {
+        lineRequest(CovePaths.runDir.appendingPathComponent("exec.sock"), cmd, timeout: timeout, untilNewline: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func lineRequest(_ socketURL: URL, _ cmd: String, timeout: Int, untilNewline: Bool) -> Data? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -79,7 +94,7 @@ enum EngineControl {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
-        let path = Array(CovePaths.controlSocket.path.utf8)
+        let path = Array(socketURL.path.utf8)
         guard path.count < MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
         withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in path.enumerated() { p[i] = b } }
         let r = withUnsafePointer(to: &addr) {
@@ -94,9 +109,9 @@ enum EngineControl {
             let n = read(fd, &buf, buf.count)
             if n <= 0 { break }
             out.append(buf, count: n)
-            if buf[n - 1] == 10 { break }
+            if untilNewline && buf[n - 1] == 10 { break }
         }
-        return (try? JSONSerialization.jsonObject(with: out)) as? [String: Any]
+        return out
     }
 
     /// Run the engine CLI (`start`, `stop`) and wait for it to finish.
