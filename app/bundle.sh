@@ -34,7 +34,8 @@ cp "$ROOT/target/release/cove" "$APP/Contents/Helpers/cove"
 cp "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs" "$APP/Contents/Resources/"
 # SwiftTerm (MIT) is linked into the app: ship its license with it.
 mkdir -p "$APP/Contents/Resources/Licenses"
-cp .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/Licenses/SwiftTerm.txt"
+# install, not cp: SwiftPM checkouts are read-only, and `xattr -dr` needs write access
+install -m 0644 .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/Licenses/SwiftTerm.txt"
 
 ICON=$(mktemp -d)/Cove.iconset
 mkdir -p "$ICON"

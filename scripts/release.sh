@@ -118,5 +118,5 @@ echo
 echo "$DMG ($(du -h "$DMG" | cut -f1 | tr -d ' '))"
 echo "sha256 $SHA"
 echo "Homebrew cask: $DIST/cove.rb"
-[ "$IDENTITY" = "-" ] && echo "test build: signed for this Mac only, not notarized; don't distribute it"
+[ "$IDENTITY" = "-" ] && echo "unsigned build: ad-hoc signed, not notarized; users must run xattr -dr com.apple.quarantine on the app"
 exit 0
