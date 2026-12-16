@@ -149,9 +149,9 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
     </div>
     <div class="stats">
       <div class="stat"><b>0.3 s</b><span>from start to <code>docker</code> ready</span></div>
-      <div class="stat"><b>~240 MB</b><span>idle memory on the Mac</span></div>
+      <div class="stat"><b>~240 MB</b><span>on the Mac, idle with no containers</span></div>
       <div class="stat"><b>0.5%</b><span>of one core while idle</span></div>
-      <div class="stat"><b>2.2×</b><span>faster <code>docker run</code> than OrbStack, at worst</span></div>
+      <div class="stat"><b>~2×</b><span>faster <code>docker run</code> than OrbStack</span></div>
     </div>
     <p class="footnote">Measured on an M4 Mac with Cove at 2 GB; method and every figure in the
       <a href="https://github.com/m-akcan/cove#numbers">README</a>.</p>
@@ -293,29 +293,30 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
   <div class="wrap">
     <h2>Install</h2>
     <p class="sub">An Apple silicon Mac with macOS 15 or later, and the <code>docker</code>
-      command (<code>brew install docker</code>). Cove is an unofficial project: builds aren't
+      command (<code>brew install docker</code>). Cove is an unofficial project: the app isn't
       signed with an Apple Developer ID.</p>
     <div class="steps">
       <div class="card">
-        <h4>Build from source</h4>
+        <h4>Download</h4>
+<pre><code># 1. Cove-&lt;version&gt;.dmg from Releases → drag to Applications
+# 2. it isn't notarized, so once:
+xattr -dr com.apple.quarantine /Applications/Cove.app
+
+# 3. open Cove, then:
+export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
+docker run --rm hello-world</code></pre>
+        <p><a href="https://github.com/m-akcan/cove/releases/latest">Latest release</a> ·
+          the <code>cove</code> command is in <code>Cove.app/Contents/Helpers</code>.</p>
+      </div>
+      <div class="card">
+        <h4>Or build from source</h4>
 <pre><code>git clone https://github.com/m-akcan/cove
 cd cove
 make guest    # Linux parts, built in containers
 make app      # dist/Cove.app
 open dist/Cove.app</code></pre>
-        <p>Needs Rust, Xcode's command line tools, and a Docker engine for the Linux parts.</p>
-      </div>
-      <div class="card">
-        <h4>Then point docker at Cove</h4>
-<pre><code>export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
-docker run --rm hello-world
-
-# or keep using contexts:
-cove context
-docker --context cove ps</code></pre>
-        <p>Downloaded builds, when there are any on
-          <a href="https://github.com/m-akcan/cove/releases">Releases</a>, need
-          System Settings → Privacy &amp; Security → <b>Open Anyway</b> the first time.</p>
+        <p>Needs Rust, Swift 6.2 or later (Xcode 26 or its command line tools), and any
+          Docker engine for the Linux parts. Cove can build itself.</p>
       </div>
     </div>
   </div>

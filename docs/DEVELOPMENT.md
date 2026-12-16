@@ -12,8 +12,9 @@
 
 ## Building
 
-`make guest` builds the kernel, agent and root filesystem in containers, using
-the docker context named by `COVE_BUILD_CONTEXT`.
+`make guest` builds the kernel, agent and root filesystem in containers, with
+your current docker context or the one named by `COVE_BUILD_CONTEXT`. Cove can
+build its own guest: on an M4 with Cove at 2 GB that took 4 minutes.
 
 ## Releases
 
@@ -25,9 +26,11 @@ the app is signed, notarized by Apple and stapled. `COVE_SIGN_IDENTITY=-`
 builds an unsigned DMG instead.
 
 Pushing a `v<version>` tag runs `.github/workflows/release.yml`. It builds the
-guest on an arm64 Linux runner and the app on a macOS runner, then creates a
-draft GitHub release to check and publish. The signing secrets it uses are
-listed at the top of that file. Without them, the DMG is unsigned.
+guest on an arm64 Linux runner and the app on a macOS runner. With the signing
+secrets listed at the top of that file, it signs, notarizes and creates a draft
+GitHub release to check and publish. Without them, it builds an unsigned DMG
+and creates a draft prerelease whose notes
+(`packaging/unsigned-release-notes.md`) explain how to open it.
 
 ## Debugging
 

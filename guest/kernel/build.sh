@@ -4,9 +4,8 @@
 set -eu
 KVER="${KVER:-7.3.9}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-CTX="${COVE_BUILD_CONTEXT:-orbstack}"
 mkdir -p "$ROOT/guest/out" "$ROOT/.cache"
-docker --context "$CTX" run --rm \
+docker ${COVE_BUILD_CONTEXT:+--context "$COVE_BUILD_CONTEXT"} run --rm \
   -v "$ROOT/guest/kernel:/cfg:ro" -v "$ROOT/guest/out:/out" -v "$ROOT/.cache:/cache" \
   -e KVER="$KVER" alpine:3.25 sh -euc '
     apk add --no-cache build-base flex bison bc elfutils-dev openssl-dev perl linux-headers xz diffutils findutils >/dev/null

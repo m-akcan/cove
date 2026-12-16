@@ -28,7 +28,8 @@ from the interrupt controller to the file sharing, is tuned for one thing:
 costing as little as possible while you aren't looking at it.
 
 * **Starts in about 0.3 s.** `docker` is ready before you've switched windows.
-* **Idles at about 240 MB and half a percent of one core.** Memory the
+* **Idles at about 240 MB and half a percent of one core** with no containers
+  running. Memory the
   containers stop using goes back to macOS, and disk space does too.
 * **Your `docker` and `docker compose` work as they are.** It's Docker's own
   engine, not a reimplementation.
@@ -54,10 +55,34 @@ costing as little as possible while you aren't looking at it.
 You need an Apple silicon Mac with macOS 15 or later, and the `docker` command
 (`brew install docker` if you don't have it; Cove doesn't need Docker Desktop).
 
+### Download
+
+Get `Cove-<version>.dmg` from
+[Releases](https://github.com/m-akcan/cove/releases) and drag Cove to
+Applications. Cove is an unofficial project: the app isn't signed with an
+Apple Developer ID or notarized, so macOS blocks it until you run this once:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Cove.app
+```
+
+Open Cove, then point `docker` at it:
+
+```bash
+export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock   # e.g. in ~/.zshrc
+docker run --rm hello-world
+```
+
+The `cove` command is inside the app. To put it on your PATH:
+`ln -s /Applications/Cove.app/Contents/Helpers/cove /opt/homebrew/bin/cove`.
+`cove context` creates a `cove` docker context if you'd rather use
+`docker --context cove`. Cove never changes your current context.
+
 ### Build from source
 
-Building needs Rust, Xcode's command line tools, and a Docker engine for the
-Linux parts (`COVE_BUILD_CONTEXT` names its docker context).
+Building needs Rust, Swift 6.2 or later (Xcode 26 or its command line tools),
+and any Docker engine for the Linux parts: the build uses your current docker
+context, or the one named in `COVE_BUILD_CONTEXT`. Cove can build itself.
 
 ```bash
 git clone https://github.com/m-akcan/cove && cd cove
@@ -71,26 +96,7 @@ Or without the app:
 ```bash
 make                         # the engine, signed with the hypervisor entitlement
 target/release/cove start
-export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
-docker run --rm hello-world
 ```
-
-`cove context` creates a `cove` docker context if you'd rather use
-`docker --context cove`. Cove never changes your current context.
-
-### Download
-
-Builds from [Releases](https://github.com/m-akcan/cove/releases), when there
-are any, aren't signed with an Apple Developer ID, so macOS blocks them the
-first time. After dragging Cove to Applications, either open
-System Settings → Privacy & Security and click **Open Anyway**, or run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Cove.app
-```
-
-The `cove` command is inside the app. Link it into a folder on your PATH, for
-example `ln -s /Applications/Cove.app/Contents/Helpers/cove /opt/homebrew/bin/cove`.
 
 ## How it compares
 
