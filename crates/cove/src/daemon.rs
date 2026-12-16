@@ -32,6 +32,8 @@ pub struct Options {
     pub cpus: usize,
     pub mem_mb: u64,
     pub disk_gb: u64,
+    /// `--fast-disk`: flushes use fsync() instead of F_BARRIERFSYNC
+    pub fast_disk: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +46,7 @@ struct Status {
 
 struct Shared {
     started: Instant,
+    fast_disk: bool,
     status: Mutex<Status>,
     control: Mutex<Option<UnixStream>>,
     stats_waiters: Mutex<Vec<std::sync::mpsc::Sender<Value>>>,
@@ -371,6 +374,7 @@ fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> 
                             "ports": st.ports.iter().map(|p| format!("{}:{}/{}", p.0, p.1, p.2)).collect::<Vec<_>>(),
                             "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
                             "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
+                            "fast_disk": shared.fast_disk,
                         })
                     }
                     "stats" => {
@@ -441,6 +445,7 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     let (balloon, balloon_stats) = Balloon::new();
     let shared = Arc::new(Shared {
         started: Instant::now(),
+        fast_disk: opts.fast_disk,
         status: Mutex::new(Status::default()),
         control: Mutex::new(None),
         stats_waiters: Mutex::new(Vec::new()),
@@ -472,7 +477,11 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
     let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
     *shared.mem.lock().unwrap() = Some(vm.memory());
     vm.add_virtio(Box::new(Blk::open(&rootfs, true, "cove-root")?));
-    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "cove-data")?));
+    let sync = if opts.fast_disk { vmm::virtio::blk::SyncMode::Fsync } else { vmm::virtio::blk::SyncMode::Barrier };
+    if opts.fast_disk {
+        log::warn!("--fast-disk: guest disk flushes use fsync(); a sudden power cut can corrupt the data disk");
+    }
+    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "cove-data")?.with_sync(sync)));
     let (vsock, handle) = Vsock::new(GUEST_CID, Arc::new(Backend { shared: shared.clone() }));
     vm.add_virtio(Box::new(vsock));
     if std::env::var_os("COVE_NO_BALLOON").is_none() {

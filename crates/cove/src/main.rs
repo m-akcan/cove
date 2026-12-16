@@ -14,10 +14,12 @@ const USAGE: &str = "\
 cove — a tiny, fast, free Docker engine for macOS
 
 USAGE:
-    cove start [--cpus N] [--memory MiB] [--disk GiB]   start the engine in the background
+    cove start [--cpus N] [--memory MiB] [--disk GiB] [--fast-disk]
+                                                        start the engine in the background
     cove stop                                           shut the engine down gracefully
     cove status                                         show state and resource usage
-    cove run   [--cpus N] [--memory MiB] [--disk GiB]   run in the foreground (console attached)
+    cove run   [--cpus N] [--memory MiB] [--disk GiB] [--fast-disk]
+                                                        run in the foreground (console attached)
     cove reclaim                                        return idle guest memory to macOS now
     cove stats                                          guest memory statistics
     cove context                                        create the `cove` docker context
@@ -32,9 +34,14 @@ fn host_cpus() -> usize {
 }
 
 fn parse_opts(args: &[String]) -> daemon::Options {
-    let mut o = daemon::Options { cpus: host_cpus(), mem_mb: 4096, disk_gb: 128 };
+    let mut o = daemon::Options { cpus: host_cpus(), mem_mb: 4096, disk_gb: 128, fast_disk: false };
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--fast-disk" {
+            o.fast_disk = true;
+            i += 1;
+            continue;
+        }
         let v = args.get(i + 1).and_then(|s| s.parse::<u64>().ok());
         match (args[i].as_str(), v) {
             ("--cpus", Some(v)) => o.cpus = v as usize,
@@ -52,8 +59,21 @@ fn parse_opts(args: &[String]) -> daemon::Options {
     o
 }
 
+fn warn_fast_disk() {
+    eprintln!(
+        "warning: --fast-disk makes container starts about 20-35% faster, but if your Mac\n\
+         loses power suddenly (not a crash or restart), Docker's disk can be damaged and\n\
+         images, containers and volumes stored in Cove may be lost. Keep backups of\n\
+         volume data you care about."
+    );
+}
+
 fn opts_to_args(o: &daemon::Options) -> Vec<String> {
-    vec!["--cpus".into(), o.cpus.to_string(), "--memory".into(), o.mem_mb.to_string(), "--disk".into(), o.disk_gb.to_string()]
+    let mut a = vec!["--cpus".into(), o.cpus.to_string(), "--memory".into(), o.mem_mb.to_string(), "--disk".into(), o.disk_gb.to_string()];
+    if o.fast_disk {
+        a.push("--fast-disk".into());
+    }
+    a
 }
 
 fn ctl(cmd: &str) -> Option<serde_json::Value> {
@@ -80,6 +100,9 @@ fn start(args: &[String]) {
         return;
     }
     let o = parse_opts(args);
+    if o.fast_disk {
+        warn_fast_disk();
+    }
     std::fs::create_dir_all(paths::log_dir()).expect("log dir");
     let log = std::fs::File::create(paths::log_dir().join("cove.log")).expect("log file");
     let exe = std::env::current_exe().expect("exe");
@@ -150,6 +173,9 @@ fn status() {
             let ports: Vec<String> = s["ports"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
             println!("ports:        {}", if ports.is_empty() { "-".into() } else { ports.join(", ") });
             println!("docker:       unix://{}", paths::docker_sock().display());
+            if s["fast_disk"].as_bool() == Some(true) {
+                println!("disk sync:    fast (--fast-disk): a sudden power cut can damage Docker's disk");
+            }
         }
     }
 }

@@ -39,6 +39,7 @@ const SEG_MAX: u32 = 126;
 const HOLE_ALIGN: u64 = 4096;
 
 pub struct Blk {
+    sync: SyncMode,
     file: Option<File>,
     id: String,
     read_only: bool,
@@ -50,7 +51,12 @@ impl Blk {
     pub fn open(path: &std::path::Path, read_only: bool, id: &str) -> io::Result<Self> {
         let file = std::fs::OpenOptions::new().read(true).write(!read_only).open(path)?;
         let len = file.metadata()?.len();
-        Ok(Self { file: Some(file), id: id.into(), read_only, capacity: len / 512, waker: None })
+        Ok(Self { sync: SyncMode::default(), file: Some(file), id: id.into(), read_only, capacity: len / 512, waker: None })
+    }
+
+    pub fn with_sync(mut self, sync: SyncMode) -> Self {
+        self.sync = sync;
+        self
     }
 
     fn config(&self) -> [u8; 60] {
@@ -98,7 +104,7 @@ impl VirtioDevice for Blk {
         let kq = Kqueue::new()?;
         let waker = Waker::new(kq.clone(), 1)?;
         let q = ctx.queues.remove(0);
-        let mut w = Worker { sync: sync_mode(), file, mem: ctx.mem, q, irq: ctx.irq, id: self.id.clone(), read_only: self.read_only };
+        let mut w = Worker { sync: self.sync, file, mem: ctx.mem, q, irq: ctx.irq, id: self.id.clone(), read_only: self.read_only };
         std::thread::Builder::new().name(format!("blk-{}", self.id)).spawn(move || {
             let mut evs = [empty_event(); 4];
             let mem = w.mem.clone();
@@ -126,23 +132,18 @@ impl VirtioDevice for Blk {
 pub static FLUSHES: AtomicU64 = AtomicU64::new(0);
 pub static FLUSH_NS: AtomicU64 = AtomicU64::new(0);
 
-/// How a guest flush reaches the Mac's disk. `COVE_DISK_SYNC`: test knob.
-#[derive(Clone, Copy)]
-enum SyncMode {
-    /// F_BARRIERFSYNC: writes before the flush reach the drive before writes after it
+/// What a guest flush does on the Mac.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncMode {
+    /// F_BARRIERFSYNC: writes before the flush reach the drive before writes
+    /// after it, so the guest file system survives a power cut.
+    #[default]
     Barrier,
-    /// fsync(): data reaches the drive, its cache may reorder on power loss
+    /// fsync(): data leaves macOS, but the drive may reorder it. Faster; a
+    /// sudden power cut can corrupt the disk image.
     Fsync,
-    /// F_FULLFSYNC: drive cache flushed too
+    /// F_FULLFSYNC: the drive's cache is flushed too. Slowest, strictest.
     Full,
-}
-
-fn sync_mode() -> SyncMode {
-    match std::env::var("COVE_DISK_SYNC").as_deref() {
-        Ok("fsync") => SyncMode::Fsync,
-        Ok("full") => SyncMode::Full,
-        _ => SyncMode::Barrier,
-    }
 }
 
 struct Worker {

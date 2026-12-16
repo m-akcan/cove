@@ -14,6 +14,12 @@ target/release/cove context        # creates the `cove` docker context (doesn't 
 docker --context cove run --rm hello-world
 ```
 
+`cove start --fast-disk` makes container starts 20–35% faster: a `docker run`
+makes about 84 disk flushes, and this option lets macOS skip the write-ordering
+barrier on each. The cost: if the Mac loses power suddenly (not a crash or a
+restart), Docker's disk in Cove can be damaged, including volumes. It is off by
+default, and `cove status` shows when it is on.
+
 ## The app
 
 ```bash
