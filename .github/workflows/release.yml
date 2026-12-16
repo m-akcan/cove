@@ -27,7 +27,7 @@ jobs:
   guest:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Build guest kernel, agent and rootfs
         env:
           COVE_BUILD_CONTEXT: default
@@ -35,7 +35,7 @@ jobs:
           guest/kernel/build.sh
           guest/agent/build.sh
           guest/rootfs/build.sh
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: guest
           path: |
@@ -45,12 +45,12 @@ jobs:
 
   mac:
     needs: guest
-    runs-on: macos-26
+    runs-on: macos-15
     env:
       HAVE_CERT: ${{ secrets.COVE_CERT_P12 != '' }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: guest
           path: guest/out
@@ -100,7 +100,7 @@ jobs:
           COVE_SIGN_IDENTITY: "-"
         run: make release
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: cove-dmg
           path: |
