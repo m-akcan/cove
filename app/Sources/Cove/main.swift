@@ -15,6 +15,25 @@ if let i = args.firstIndex(of: "--icon"), i + 1 < args.count {
             Snapshotter.run(into: dir, dark: args.contains("--dark"))
         }
     }
+} else if let i = args.firstIndex(of: "--login-item") {
+    // `Cove.app/Contents/MacOS/Cove --login-item on|off|status`: the same
+    // switch as Engine → Startup → Open at login, for scripts and installers.
+    let want = i + 1 < args.count ? args[i + 1] : "status"
+    do {
+        if want == "on" || want == "off" { try LoginItem.set(want == "on") }
+        let s: String = switch LoginItem.status {
+        case .enabled: "enabled"
+        case .requiresApproval: "requires approval (System Settings → General → Login Items)"
+        case .notRegistered: "off"
+        case .notFound: "not found"
+        @unknown default: "unknown"
+        }
+        print("open at login: \(s)")
+        exit(0)
+    } catch {
+        print("open at login: \(error.localizedDescription)")
+        exit(1)
+    }
 } else {
     Prefs.registerDefaults()
     CoveApp.main()
