@@ -1,0 +1,20 @@
+Cove's Linux VM (Contents/Resources/Image and rootfs.erofs)
+
+The VM runs third-party free software under its own licenses, including:
+
+  Linux kernel               GPL-2.0          https://kernel.org
+                             (Cove's patch and config: guest/kernel in the Cove repository)
+  QEMU user-mode (x86_64)    GPL-2.0, LGPL-2.1  https://qemu.org
+  BusyBox                    GPL-2.0          https://busybox.net
+  Docker Engine, containerd, runc, crun, tini
+                             Apache-2.0 / GPL-2.0 (crun: GPL-2.0+)
+  iptables, nftables, e2fsprogs, socat, musl and Alpine Linux base packages
+                             various (GPL-2.0, LGPL, MIT, BSD)
+
+Everything except the kernel and Cove's own agent is installed unmodified
+from Alpine Linux packages (see guest/rootfs/build.sh). Their source code
+and license texts are available from Alpine Linux:
+https://gitlab.alpinelinux.org/alpine/aports and
+https://dl-cdn.alpinelinux.org/alpine/ (the src and package archives).
+
+Cove's own code: https://github.com/m-akcan/cove (Apache-2.0 OR MIT).

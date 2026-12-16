@@ -122,6 +122,28 @@ fn mount_data() {
     let _ = std::os::unix::fs::symlink("/run", "/var/run");
 }
 
+/// Run x86-64 (amd64) programs through qemu user-mode emulation. Rosetta for
+/// Linux only works inside Virtualization.framework VMs, so this is the
+/// fallback: correct for most programs, several times slower than native.
+/// F opens the static emulator now, so containers don't need their own copy;
+/// P keeps argv[0] (busybox-style multi-call binaries need it); C runs
+/// setuid programs with their own credentials.
+fn register_x86_64() {
+    const QEMU: &str = "/usr/bin/qemu-x86_64";
+    if !std::path::Path::new(QEMU).exists() {
+        return;
+    }
+    if let Err(e) = sys::mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "") {
+        return log(&format!("binfmt_misc: {e}"));
+    }
+    let magic = r"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00";
+    let mask = r"\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff";
+    let rule = format!(":qemu-x86_64:M::{magic}:{mask}:{QEMU}:POCF");
+    if std::fs::write("/proc/sys/fs/binfmt_misc/register", rule).is_err() {
+        log("binfmt_misc: registering qemu-x86_64 failed");
+    }
+}
+
 fn tune() {
     for (k, v) in [
         ("/proc/sys/net/ipv4/ip_forward", "1"),
@@ -385,6 +407,7 @@ fn main() {
 
     mount_data();
     tune();
+    register_x86_64();
     net::setup();
     std::thread::spawn(docker::socket_bridge);
     std::thread::spawn(net::forward_listener);

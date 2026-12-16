@@ -36,6 +36,8 @@ cp "$ROOT/guest/out/Image" "$ROOT/guest/out/rootfs.erofs" "$APP/Contents/Resourc
 mkdir -p "$APP/Contents/Resources/Licenses"
 # install, not cp: SwiftPM checkouts are read-only, and `xattr -dr` needs write access
 install -m 0644 .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/Licenses/SwiftTerm.txt"
+# the VM's GPL parts (kernel, QEMU, BusyBox) and where their source is
+install -m 0644 "$ROOT/packaging/licenses/Guest.txt" "$APP/Contents/Resources/Licenses/Guest.txt"
 
 ICON=$(mktemp -d)/Cove.iconset
 mkdir -p "$ICON"
