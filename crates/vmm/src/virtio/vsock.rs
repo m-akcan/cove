@@ -131,6 +131,7 @@ impl VirtioDevice for Vsock {
             backend: self.backend.clone(),
             conns: HashMap::new(),
             ctrl: VecDeque::new(),
+            rx_ready: VecDeque::new(),
             next_port: 49152,
             rx_irq: false,
             tx_irq: false,
@@ -229,6 +230,8 @@ struct Conn {
     host_eof: bool,
     guest_eof: bool,
     guest_no_recv: bool,
+    /// in the muxer's `rx_ready` line
+    queued: bool,
 }
 
 impl Conn {
@@ -247,6 +250,7 @@ impl Conn {
             host_eof: false,
             guest_eof: false,
             guest_no_recv: false,
+            queued: false,
         }
     }
     fn credit(&self) -> u32 {
@@ -271,6 +275,8 @@ struct Muxer {
     backend: Arc<dyn VsockBackend>,
     conns: HashMap<Key, Conn>,
     ctrl: VecDeque<Hdr>,
+    /// connections with data for the guest, served one RX buffer each in turn
+    rx_ready: VecDeque<Key>,
     next_port: u32,
     rx_irq: bool,
     tx_irq: bool,
@@ -627,9 +633,10 @@ impl Muxer {
 
     fn pump_rx(&mut self) {
         let mem = self.mem.clone();
+        self.queue_rx_ready();
         loop {
             let has_ctrl = !self.ctrl.is_empty();
-            let next_conn = if has_ctrl { None } else { self.conns.iter().find(|(_, c)| c.wants_rx()).map(|(k, _)| *k) };
+            let next_conn = if has_ctrl { None } else { self.next_rx_conn() };
             if !has_ctrl && next_conn.is_none() {
                 break;
             }
@@ -695,6 +702,37 @@ impl Muxer {
             chain.write_at(&mem, 0, &h.bytes()).ok();
             let _ = self.rxq.add_used(&mem, chain.head, (HDR + n) as u32);
             self.rx_irq = true;
+            // served: to the back of the line, so one busy stream can't
+            // starve the rest
+            if self.rx_ready.front() == Some(&key) {
+                self.rx_ready.pop_front();
+                self.rx_ready.push_back(key);
+            }
+        }
+    }
+
+    /// The connection whose turn it is for an RX buffer. It stays at the
+    /// front until it has been served (see `served`), so running out of
+    /// buffers never costs it its turn.
+    fn next_rx_conn(&mut self) -> Option<Key> {
+        while let Some(&k) = self.rx_ready.front() {
+            match self.conns.get_mut(&k) {
+                Some(c) if c.wants_rx() => return Some(k),
+                Some(c) => c.queued = false,
+                None => {}
+            }
+            self.rx_ready.pop_front();
+        }
+        None
+    }
+
+    /// Put every connection that has data for the guest in the RX line.
+    fn queue_rx_ready(&mut self) {
+        for (k, c) in self.conns.iter_mut() {
+            if !c.queued && c.wants_rx() {
+                c.queued = true;
+                self.rx_ready.push_back(*k);
+            }
         }
     }
 
