@@ -3,7 +3,7 @@ PROFILE ?= release
 CARGO_FLAGS := $(if $(filter release,$(PROFILE)),--release,)
 BIN := target/$(PROFILE)/cove
 
-.PHONY: all build sign kernel rootfs agent guest clean bench
+.PHONY: all build sign kernel rootfs agent guest clean bench app
 all: build sign
 
 build:
@@ -22,6 +22,9 @@ rootfs: agent
 	guest/rootfs/build.sh
 
 guest: kernel rootfs
+
+app: build sign  ## dist/Cove.app (SwiftUI app + engine + guest)
+	app/bundle.sh
 
 bench:  ## make bench [ENGINE=cove|orbstack|colima]
 	bench/run.sh $(or $(ENGINE),cove)
