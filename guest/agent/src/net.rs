@@ -1,0 +1,136 @@
+//! Guest networking without a virtual NIC.
+//!
+//! The guest has only a dummy `eth0` with a default route. nftables
+//! redirects every outbound TCP connection (from the VM and from containers)
+//! to this agent, which tunnels it over vsock to the host, where a normal
+//! macOS socket dials the destination. DNS (UDP/53) is forwarded the same way
+//! and resolved by macOS itself, so VPNs and split DNS just work.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::os::fd::{AsRawFd, IntoRawFd};
+
+use crate::sys::{self, log};
+
+pub const GW: &str = "192.168.252.1";
+pub const ADDR: &str = "192.168.252.2/24";
+pub const TCP_PROXY_PORT: u16 = 15001;
+pub const DNS_PORT: u16 = 15053;
+
+pub const HOST_PORT_TCP: u32 = 2;
+pub const HOST_PORT_DNS: u32 = 3;
+
+pub fn setup() {
+    sys::run("/sbin/ip", &["link", "set", "lo", "up"]);
+    sys::run("/sbin/ip", &["link", "add", "eth0", "type", "dummy"]);
+    sys::run("/sbin/ip", &["addr", "add", ADDR, "dev", "eth0"]);
+    sys::run("/sbin/ip", &["link", "set", "eth0", "up"]);
+    sys::run("/sbin/ip", &["route", "add", "default", "via", GW, "dev", "eth0"]);
+    let rules = format!(
+        r#"table ip skiff {{
+  chain prerouting {{
+    type nat hook prerouting priority dstnat - 10; policy accept;
+    fib daddr type local return
+    meta l4proto tcp fib daddr oif "eth0" redirect to :{TCP_PROXY_PORT}
+    udp dport 53 fib daddr oif "eth0" dnat to 127.0.0.1:{DNS_PORT}
+  }}
+  chain output {{
+    type nat hook output priority dstnat - 10; policy accept;
+    oifname != "eth0" return
+    meta l4proto tcp redirect to :{TCP_PROXY_PORT}
+    udp dport 53 dnat to 127.0.0.1:{DNS_PORT}
+  }}
+}}
+"#
+    );
+    sys::write_file("/run/skiff.nft", &rules);
+    sys::run("/usr/sbin/nft", &["-f", "/run/skiff.nft"]);
+    sys::write_file("/etc/resolv.conf", &format!("nameserver {GW}\noptions ndots:0 timeout:5 attempts:2\n"));
+
+    std::thread::spawn(tcp_proxy);
+    std::thread::spawn(dns_proxy);
+}
+
+fn original_dst(fd: i32) -> Option<SocketAddrV4> {
+    let mut a: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    let r = unsafe { libc::getsockopt(fd, libc::SOL_IP, 80 /* SO_ORIGINAL_DST */, (&mut a as *mut libc::sockaddr_in).cast(), &mut len) };
+    if r != 0 {
+        return None;
+    }
+    Some(SocketAddrV4::new(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)), u16::from_be(a.sin_port)))
+}
+
+fn tcp_proxy() {
+    let l = match TcpListener::bind(("0.0.0.0", TCP_PROXY_PORT)) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("tcp proxy bind: {e}")),
+    };
+    for s in l.incoming().flatten() {
+        std::thread::spawn(move || {
+            let _ = s.set_nodelay(true);
+            let Some(dst) = original_dst(s.as_raw_fd()) else { return };
+            let mut v = match sys::vsock_connect(HOST_PORT_TCP) {
+                Ok(v) => v,
+                Err(e) => return log(&format!("tcp proxy: vsock: {e}")),
+            };
+            if v.write_all(format!("tcp {dst}\n").as_bytes()).is_err() {
+                return;
+            }
+            sys::splice_bidi(sys::file_from_fd(s.into_raw_fd()), v);
+        });
+    }
+}
+
+fn dns_proxy() {
+    let sock = match UdpSocket::bind(("127.0.0.1", DNS_PORT)) {
+        Ok(s) => s,
+        Err(e) => return log(&format!("dns bind: {e}")),
+    };
+    let mut buf = [0u8; 4096];
+    loop {
+        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+        let q = buf[..n].to_vec();
+        let reply = sock.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let Ok(mut v) = sys::vsock_connect(HOST_PORT_DNS) else { return };
+            let mut msg = (q.len() as u16).to_be_bytes().to_vec();
+            msg.extend_from_slice(&q);
+            if v.write_all(&msg).is_err() {
+                return;
+            }
+            let mut lb = [0u8; 2];
+            if v.read_exact(&mut lb).is_err() {
+                return;
+            }
+            let mut r = vec![0u8; u16::from_be_bytes(lb) as usize];
+            if v.read_exact(&mut r).is_ok() {
+                let _ = reply.send_to(&r, from);
+            }
+        });
+    }
+}
+
+/// vsock port the host uses to reach guest-local TCP services (port forwards).
+pub const GUEST_PORT_FORWARD: u32 = 2376;
+
+pub fn forward_listener() {
+    let l = match sys::VsockListener::bind(GUEST_PORT_FORWARD) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("forward listener: {e}")),
+    };
+    while let Ok(mut c) = l.accept() {
+        std::thread::spawn(move || {
+            let Ok(line) = sys::read_line(&mut c, 256) else { return };
+            // "tcp 127.0.0.1:8080"
+            let Some(addr) = line.strip_prefix("tcp ") else { return };
+            match std::net::TcpStream::connect(addr.trim()) {
+                Ok(s) => {
+                    let _ = s.set_nodelay(true);
+                    sys::splice_bidi(c, sys::file_from_fd(s.into_raw_fd()));
+                }
+                Err(_) => {}
+            }
+        });
+    }
+}

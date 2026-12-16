@@ -1,0 +1,6 @@
+{
+  "default-runtime": "crun",
+  "runtimes": { "crun": { "path": "/usr/bin/crun" } },
+  "features": { "buildkit": true },
+  "log-opts": { "max-size": "20m", "max-file": "3" }
+}

@@ -1,0 +1,375 @@
+//! skiff-agent: PID 1 of the Skiff VM.
+//!
+//! Boot path (target: dockerd answering well under a second after power-on):
+//! mounts → writable overlays → data disk → time from host → network →
+//! dockerd. Afterwards it supervises dockerd, bridges docker.sock and port
+//! forwards over vsock, and gives idle memory back to the host.
+
+mod docker;
+mod net;
+mod sys;
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sys::log;
+
+const HOST_PORT_CONTROL: u32 = 1;
+const MS_NOSUID: libc::c_ulong = libc::MS_NOSUID;
+const MS_NODEV: libc::c_ulong = libc::MS_NODEV;
+const MS_NOEXEC: libc::c_ulong = libc::MS_NOEXEC;
+
+type Control = Arc<Mutex<Option<File>>>;
+
+fn send(ctrl: &Control, msg: &serde_json::Value) {
+    let mut g = ctrl.lock().unwrap();
+    if let Some(f) = g.as_mut() {
+        let mut s = msg.to_string();
+        s.push('\n');
+        if f.write_all(s.as_bytes()).is_err() {
+            *g = None;
+        }
+    }
+}
+
+fn mount_basics() {
+    let _ = sys::mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "");
+    let _ = sys::mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "");
+    let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "mode=0755");
+    let _ = sys::mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=620,gid=5");
+    let _ = sys::mount("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
+    let _ = sys::mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755");
+    let _ = sys::mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
+    let _ = sys::mount("cgroup2", "/sys/fs/cgroup", "cgroup2", MS_NOSUID | MS_NODEV | MS_NOEXEC, "nsdelegate,memory_recursiveprot");
+    for (l, t) in [("/proc/self/fd", "/dev/fd"), ("/proc/self/fd/0", "/dev/stdin"), ("/proc/self/fd/1", "/dev/stdout"), ("/proc/self/fd/2", "/dev/stderr")] {
+        let _ = std::os::unix::fs::symlink(l, t);
+    }
+    // writable /etc on top of the read-only EROFS root
+    let _ = std::fs::create_dir_all("/run/ov/etc/upper");
+    let _ = std::fs::create_dir_all("/run/ov/etc/work");
+    if let Err(e) = sys::mount("overlay", "/etc", "overlay", 0, "lowerdir=/etc,upperdir=/run/ov/etc/upper,workdir=/run/ov/etc/work") {
+        log(&format!("/etc overlay: {e}"));
+    }
+    let _ = sys::mount("tmpfs", "/root", "tmpfs", 0, "mode=0700");
+    let _ = sys::mount("tmpfs", "/mnt", "tmpfs", 0, "mode=0755");
+    let _ = sys::mount("tmpfs", "/opt", "tmpfs", 0, "mode=0755");
+}
+
+fn has_ext4(dev: &str) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = File::open(dev) else { return false };
+    let mut m = [0u8; 2];
+    f.seek(SeekFrom::Start(1080)).is_ok() && f.read_exact(&mut m).is_ok() && m == [0x53, 0xef]
+}
+
+fn mount_data() {
+    let dev = "/dev/vdb";
+    if !std::path::Path::new(dev).exists() {
+        log("no data disk; using tmpfs for /var");
+        let _ = sys::mount("tmpfs", "/var", "tmpfs", 0, "mode=0755");
+    } else {
+        if !has_ext4(dev) {
+            log("formatting data disk");
+            sys::run("/sbin/mkfs.ext4", &["-q", "-F", "-L", "skiff-data", "-O", "fast_commit", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev]);
+        }
+        if let Err(e) = sys::mount(dev, "/var", "ext4", libc::MS_NOATIME, "commit=30") {
+            log(&format!("mount data disk: {e}"));
+        }
+    }
+    // macOS file sharing (virtio-fs): same paths as on the Mac so bind mounts just work
+    match sys::mount("mac", "/mnt/mac", "virtiofs", MS_NODEV, "") {
+        Ok(()) => {
+            for d in ["Users", "Volumes", "private"] {
+                if let Err(e) = sys::mount(&format!("/mnt/mac/{d}"), &format!("/{d}"), "", libc::MS_BIND | libc::MS_REC, "") {
+                    log(&format!("bind /{d}: {e}"));
+                }
+            }
+        }
+        Err(e) => log(&format!("virtiofs: {e}")),
+    }
+    for d in ["/var/lib/docker", "/var/log", "/var/tmp", "/var/lib/containerd", "/var/cache"] {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::remove_dir("/var/run");
+    let _ = std::os::unix::fs::symlink("/run", "/var/run");
+}
+
+fn tune() {
+    for (k, v) in [
+        ("/proc/sys/net/ipv4/ip_forward", "1"),
+        ("/proc/sys/net/ipv4/conf/all/route_localnet", "1"),
+        ("/proc/sys/net/core/somaxconn", "4096"),
+        ("/proc/sys/fs/inotify/max_user_watches", "1048576"),
+        ("/proc/sys/fs/inotify/max_user_instances", "8192"),
+        ("/proc/sys/vm/max_map_count", "262144"),
+        ("/proc/sys/vm/compaction_proactiveness", "0"),
+        ("/proc/sys/vm/swappiness", "100"),
+        ("/proc/sys/vm/page-cluster", "0"),
+        ("/proc/sys/kernel/printk", "4 4 1 7"),
+        ("/sys/kernel/mm/transparent_hugepage/enabled", "madvise"),
+        ("/sys/kernel/mm/lru_gen/enabled", "y"),
+    ] {
+        sys::write_file(k, v);
+    }
+    sys::write_file("/proc/sys/kernel/hostname", "skiff");
+    sys::write_file("/etc/hostname", "skiff\n");
+    sys::write_file("/etc/hosts", "127.0.0.1 localhost skiff\n::1 localhost\n");
+    // compressed swap in RAM: cold anonymous pages shrink ~3x instead of
+    // pinning host memory
+    let mem = sys::meminfo().get("MemTotal").copied().unwrap_or(0);
+    if mem > 0 && std::path::Path::new("/sys/block/zram0").exists() {
+        sys::write_file("/sys/block/zram0/comp_algorithm", "zstd");
+        sys::write_file("/sys/block/zram0/disksize", &(mem / 2).to_string());
+        if sys::run("/sbin/mkswap", &["/dev/zram0"]) {
+            let p = std::ffi::CString::new("/dev/zram0").unwrap();
+            unsafe { libc::swapon(p.as_ptr(), 0) };
+        }
+    }
+}
+
+fn set_time(unix_ns: u64) {
+    let ts = libc::timespec { tv_sec: (unix_ns / 1_000_000_000) as _, tv_nsec: (unix_ns % 1_000_000_000) as _ };
+    unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+}
+
+/// Connect the control channel and process host requests.
+fn control_loop(ctrl: Control, time_tx: mpsc::Sender<()>, shutdown_tx: mpsc::Sender<()>) {
+    let mut first = Some(time_tx);
+    loop {
+        let f = match sys::vsock_connect(HOST_PORT_CONTROL) {
+            Ok(f) => f,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+        };
+        *ctrl.lock().unwrap() = Some(f.try_clone().unwrap());
+        send(&ctrl, &serde_json::json!({"t": "hello", "version": env!("CARGO_PKG_VERSION")}));
+        for line in BufReader::new(f).lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            match msg["t"].as_str() {
+                Some("time") => {
+                    if let Some(ns) = msg["unix_ns"].as_u64() {
+                        set_time(ns);
+                    }
+                    if let Some(tx) = first.take() {
+                        let _ = tx.send(());
+                    }
+                }
+                Some("shutdown") => {
+                    let _ = shutdown_tx.send(());
+                }
+                Some("reclaim") => {
+                    std::thread::spawn(|| reclaim(true));
+                }
+                Some("stats") => {
+                    let m = sys::meminfo();
+                    send(&ctrl, &serde_json::json!({
+                        "t": "stats",
+                        "mem_total": m.get("MemTotal"), "mem_free": m.get("MemFree"),
+                        "mem_available": m.get("MemAvailable"), "cached": m.get("Cached"),
+                        "swap_used": m.get("SwapTotal").unwrap_or(&0) - m.get("SwapFree").unwrap_or(&0),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        *ctrl.lock().unwrap() = None;
+    }
+}
+
+/// Proactively drop cold page cache so free page reporting can return it to
+/// macOS. Runs rarely and only when the VM is quiet.
+fn reclaim(force: bool) {
+    let m = sys::meminfo();
+    let inactive = m.get("Inactive(file)").copied().unwrap_or(0);
+    let keep = 32 << 20;
+    if inactive > keep + (16 << 20) || force {
+        let amount = inactive.saturating_sub(if force { 0 } else { keep });
+        if amount > 0 {
+            sys::write_file("/sys/fs/cgroup/memory.reclaim", &format!("{amount} swappiness=0"));
+        }
+        sys::write_file("/proc/sys/vm/compact_memory", "1");
+    }
+}
+
+fn cpu_idle() -> bool {
+    // PSI: "some avg10=0.12 ..." — treat < 1% as idle
+    std::fs::read_to_string("/proc/pressure/cpu")
+        .ok()
+        .and_then(|s| s.split_whitespace().find_map(|w| w.strip_prefix("avg10=").map(|v| v.parse::<f32>().unwrap_or(100.0))))
+        .map(|v| v < 1.0)
+        .unwrap_or(false)
+        && std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f32>().ok()))
+            .map(|v| v < 0.3)
+            .unwrap_or(false)
+}
+
+/// vsock:2377 — run one shell command, stream its combined output back.
+fn exec_listener() {
+    let l = match sys::VsockListener::bind(2377) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("exec listener: {e}")),
+    };
+    while let Ok(mut c) = l.accept() {
+        std::thread::spawn(move || {
+            let Ok(cmd) = sys::read_line(&mut c, 64 * 1024) else { return };
+            use std::os::fd::AsRawFd;
+            let out = c.try_clone().unwrap();
+            let err = c.try_clone().unwrap();
+            let status = std::process::Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+                .stdin(std::process::Stdio::null())
+                .stdout(out)
+                .stderr(err)
+                .status();
+            let code = status.ok().and_then(|s| s.code()).unwrap_or(127);
+            let _ = writeln!(c, "\u{1}exit:{code}");
+            unsafe { libc::shutdown(c.as_raw_fd(), libc::SHUT_WR) };
+        });
+    }
+}
+
+static DOCKERD_PID: AtomicI32 = AtomicI32::new(0);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn shutdown() -> ! {
+    log("shutting down");
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let pid = DOCKERD_PID.load(Ordering::SeqCst);
+    if pid > 0 {
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        let start = Instant::now();
+        // the reaper thread collects it; kill(pid, 0) fails once it is gone
+        while start.elapsed() < Duration::from_secs(15) && unsafe { libc::kill(pid, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    unsafe {
+        libc::kill(-1, libc::SIGTERM);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe {
+        libc::kill(-1, libc::SIGKILL);
+        libc::sync();
+    }
+    // return unused blocks to the host before powering off
+    if let Ok(f) = File::open("/var") {
+        #[repr(C)]
+        struct FstrimRange {
+            start: u64,
+            len: u64,
+            minlen: u64,
+        }
+        let mut r = FstrimRange { start: 0, len: u64::MAX, minlen: 0 };
+        use std::os::fd::AsRawFd;
+        unsafe { libc::ioctl(f.as_raw_fd(), 0xc0185879u32 as _ /* FITRIM */, &mut r) };
+    }
+    let t = std::ffi::CString::new("/var").unwrap();
+    unsafe {
+        libc::umount2(t.as_ptr(), 0);
+        libc::sync();
+        libc::reboot(libc::RB_POWER_OFF);
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn start_dockerd() {
+    match docker::spawn_dockerd() {
+        Ok(c) => DOCKERD_PID.store(c.id() as i32, Ordering::SeqCst),
+        Err(e) => log(&format!("dockerd: {e}")),
+    }
+}
+
+fn main() {
+    let t0 = Instant::now();
+    if std::process::id() != 1 {
+        eprintln!("skiff-agent must run as PID 1 inside the Skiff VM");
+        std::process::exit(1);
+    }
+    unsafe { libc::setsid() };
+    mount_basics();
+    // Console: kernel UART
+    if let Ok(c) = std::fs::OpenOptions::new().write(true).open("/dev/console") {
+        use std::os::fd::AsRawFd;
+        unsafe {
+            libc::dup2(c.as_raw_fd(), 1);
+            libc::dup2(c.as_raw_fd(), 2);
+        }
+    }
+
+    let ctrl: Control = Arc::new(Mutex::new(None));
+    let (time_tx, time_rx) = mpsc::channel();
+    let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
+    {
+        let ctrl = ctrl.clone();
+        std::thread::spawn(move || control_loop(ctrl, time_tx, shutdown_tx));
+    }
+
+    mount_data();
+    tune();
+    net::setup();
+    std::thread::spawn(docker::socket_bridge);
+    std::thread::spawn(net::forward_listener);
+    std::thread::spawn(exec_listener);
+
+    // TLS needs a correct clock before dockerd talks to registries.
+    if time_rx.recv_timeout(Duration::from_secs(3)).is_err() {
+        log("no time from host yet");
+    }
+
+    start_dockerd();
+    {
+        let ctrl = ctrl.clone();
+        std::thread::spawn(move || {
+            let ok = docker::wait_ready(Duration::from_secs(60));
+            log(&format!("dockerd ready={ok} after {:?}", t0.elapsed()));
+            send(&ctrl, &serde_json::json!({"t": "ready", "docker": ok, "boot_ms": t0.elapsed().as_millis() as u64}));
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || docker::watch_ports(tx));
+            for ports in rx {
+                let list: Vec<_> = ports.iter().map(|(ip, p, ty)| serde_json::json!([ip, p, ty])).collect();
+                send(&ctrl, &serde_json::json!({"t": "ports", "ports": list}));
+            }
+        });
+    }
+    // idle memory reclaim: one wakeup per minute
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(60));
+        if cpu_idle() {
+            reclaim(false);
+        }
+    });
+
+    std::thread::spawn(move || {
+        let _ = shutdown_rx.recv();
+        shutdown();
+    });
+
+    // PID 1 duty: reap every child (blocking, zero idle wakeups); restart dockerd.
+    let mut restarts = 0u32;
+    loop {
+        let mut status = 0;
+        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
+        if pid < 0 {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        if pid == DOCKERD_PID.load(Ordering::SeqCst) && !SHUTTING_DOWN.load(Ordering::SeqCst) {
+            log(&format!("dockerd exited (status {status}); restarting"));
+            restarts += 1;
+            std::thread::sleep(Duration::from_millis((200 * restarts.min(25)) as u64));
+            start_dockerd();
+        }
+    }
+}

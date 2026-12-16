@@ -1,35 +1,210 @@
-mod logger;
+//! skiff — a tiny, fast, free Docker engine for macOS.
 
-use std::path::PathBuf;
-use vmm::{Vm, VmConfig};
+mod daemon;
+mod dns;
+mod logger;
+mod paths;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+skiff — a tiny, fast, free Docker engine for macOS
+
+USAGE:
+    skiff start [--cpus N] [--memory MiB] [--disk GiB]   start the engine in the background
+    skiff stop                                           shut the engine down gracefully
+    skiff status                                         show state and resource usage
+    skiff run   [--cpus N] [--memory MiB] [--disk GiB]   run in the foreground (console attached)
+    skiff reclaim                                        return idle guest memory to macOS now
+    skiff stats                                          guest memory statistics
+    skiff context                                        create the `skiff` docker context
+    skiff env                                            print DOCKER_HOST for this shell
+    skiff exec <cmd>                                     run a shell command inside the VM
+
+Then:  docker --context skiff run --rm hello-world
+";
+
+fn host_cpus() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+fn parse_opts(args: &[String]) -> daemon::Options {
+    let mut o = daemon::Options { cpus: host_cpus(), mem_mb: 4096, disk_gb: 128 };
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).and_then(|s| s.parse::<u64>().ok());
+        match (args[i].as_str(), v) {
+            ("--cpus", Some(v)) => o.cpus = v as usize,
+            ("--memory", Some(v)) => o.mem_mb = v,
+            ("--disk", Some(v)) => o.disk_gb = v,
+            (a, _) => {
+                eprintln!("unknown option {a}\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+        i += 2;
+    }
+    o.cpus = o.cpus.clamp(1, 64);
+    o.mem_mb = o.mem_mb.clamp(512, 1 << 20).next_multiple_of(16);
+    o
+}
+
+fn opts_to_args(o: &daemon::Options) -> Vec<String> {
+    vec!["--cpus".into(), o.cpus.to_string(), "--memory".into(), o.mem_mb.to_string(), "--disk".into(), o.disk_gb.to_string()]
+}
+
+fn ctl(cmd: &str) -> Option<serde_json::Value> {
+    let mut s = UnixStream::connect(paths::control_sock()).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    writeln!(s, "{cmd}").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+fn running_pid() -> Option<i32> {
+    let pid: i32 = std::fs::read_to_string(paths::pid_file()).ok()?.trim().parse().ok()?;
+    (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+}
+
+fn mib(b: u64) -> String {
+    format!("{:.1} MiB", b as f64 / 1048576.0)
+}
+
+fn start(args: &[String]) {
+    if running_pid().is_some() {
+        println!("skiff is already running");
+        return;
+    }
+    let o = parse_opts(args);
+    std::fs::create_dir_all(paths::log_dir()).expect("log dir");
+    let log = std::fs::File::create(paths::log_dir().join("skiff.log")).expect("log file");
+    let exe = std::env::current_exe().expect("exe");
+    let t = Instant::now();
+    let mut cmd = Command::new(exe);
+    cmd.arg("daemon").args(opts_to_args(&o)).stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log);
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().expect("spawn daemon");
+    print!("starting skiff ({} vCPUs, {} MiB) ", o.cpus, o.mem_mb);
+    let _ = std::io::stdout().flush();
+    loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            println!("\nskiff exited early ({st}); see {}", paths::log_dir().join("skiff.log").display());
+            std::process::exit(1);
+        }
+        if let Some(s) = ctl("status") {
+            if s["ready"].as_bool() == Some(true) {
+                println!("— ready in {:.2}s", t.elapsed().as_secs_f64());
+                println!("docker socket: {}", paths::docker_sock().display());
+                println!("try:  docker --context skiff run --rm hello-world   (create the context with `skiff context`)");
+                return;
+            }
+        }
+        if t.elapsed() > Duration::from_secs(90) {
+            println!("\ntimed out waiting for docker; see logs in {}", paths::log_dir().display());
+            std::process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn stop() {
+    let Some(pid) = running_pid() else {
+        println!("skiff is not running");
+        return;
+    };
+    let t = Instant::now();
+    ctl("stop");
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if t.elapsed() > Duration::from_secs(25) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            println!("forced stop");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("stopped in {:.2}s", t.elapsed().as_secs_f64());
+}
+
+fn status() {
+    match ctl("status") {
+        None => println!("skiff is not running"),
+        Some(s) => {
+            println!("state:        {}", if s["ready"].as_bool() == Some(true) { "running" } else { "starting" });
+            println!("pid:          {}", s["pid"]);
+            println!("uptime:       {}s", s["uptime_s"]);
+            println!("guest boot:   {} ms to docker ready", s["boot_ms"]);
+            println!("memory:       {} host footprint ({} guest RAM ceiling)", mib(s["footprint_bytes"].as_u64().unwrap_or(0)), mib(s["guest_ram_bytes"].as_u64().unwrap_or(0)));
+            println!("returned:     {} handed back to macOS by free page reporting", mib(s["returned_bytes"].as_u64().unwrap_or(0)));
+            println!("cpu time:     {:.2}s total", s["cpu_seconds"].as_f64().unwrap_or(0.0));
+            let ports: Vec<String> = s["ports"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
+            println!("ports:        {}", if ports.is_empty() { "-".into() } else { ports.join(", ") });
+            println!("docker:       unix://{}", paths::docker_sock().display());
+        }
+    }
+}
+
+fn context() {
+    let host = format!("host=unix://{}", paths::docker_sock().display());
+    let ok = Command::new("docker").args(["context", "create", "skiff", "--description", "Skiff", "--docker", &host]).status();
+    match ok {
+        Ok(s) if s.success() => println!("created docker context `skiff` — use `docker --context skiff …` or `docker context use skiff`"),
+        _ => println!("(context may already exist) — `docker context inspect skiff`"),
+    }
+}
+
+/// Run a shell command inside the VM (debugging aid).
+fn exec(args: &[String]) {
+    use std::io::Read;
+    let cmd = args.iter().skip_while(|a| *a == "--").cloned().collect::<Vec<_>>().join(" ");
+    let mut s = match UnixStream::connect(paths::run_dir().join("exec.sock")) {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("skiff is not running");
+            std::process::exit(1);
+        }
+    };
+    let _ = writeln!(s, "{cmd}");
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out);
+    let (body, code) = match text.rfind("\u{1}exit:") {
+        Some(i) => (&text[..i], text[i + 6..].trim().parse().unwrap_or(1)),
+        None => (&text[..], 1),
+    };
+    print!("{body}");
+    std::process::exit(code);
+}
 
 fn main() {
     logger::init();
-    let args: Vec<String> = std::env::args().collect();
-    let mut kernel = PathBuf::from("guest/out/Image");
-    let mut disks: Vec<(PathBuf, bool)> = Vec::new();
-    let mut cpus = 2;
-    let mut mem_mb = 1024u64;
-    let mut cmdline = String::from("console=ttyS0 earlycon=uart8250,mmio,0x9000000 panic=-1");
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--kernel" => { kernel = args[i + 1].clone().into(); i += 1; }
-            "--disk" => { disks.push((args[i + 1].clone().into(), false)); i += 1; }
-            "--disk-ro" => { disks.push((args[i + 1].clone().into(), true)); i += 1; }
-            "--cpus" => { cpus = args[i + 1].parse().unwrap(); i += 1; }
-            "--mem" => { mem_mb = args[i + 1].parse().unwrap(); i += 1; }
-            "--cmdline" => { cmdline = args[i + 1].clone(); i += 1; }
-            a => { eprintln!("unknown arg {a}"); std::process::exit(2); }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("help", &[]));
+    match cmd {
+        "start" => start(rest),
+        "stop" => stop(),
+        "status" => status(),
+        "daemon" | "run" => {
+            let o = parse_opts(rest);
+            if let Err(e) = daemon::run(o, cmd == "run") {
+                log::error!("{e}");
+                std::process::exit(1);
+            }
         }
-        i += 1;
+        "reclaim" => println!("{}", ctl("reclaim").unwrap_or_default()),
+        "stats" => println!("{}", serde_json::to_string_pretty(&ctl("stats").unwrap_or_default()).unwrap()),
+        "context" => context(),
+        "exec" => exec(rest),
+        "env" => println!("export DOCKER_HOST=unix://{}", paths::docker_sock().display()),
+        _ => print!("{USAGE}"),
     }
-    let mut vm = Vm::new(VmConfig { cpus, mem_bytes: mem_mb << 20, cmdline }, Box::new(std::io::stdout())).expect("vm");
-    vm.add_virtio(Box::new(vmm::virtio::rng::Rng::default()));
-    for (n, (p, ro)) in disks.iter().enumerate() {
-        vm.add_virtio(Box::new(vmm::virtio::blk::Blk::open(p, *ro, &format!("vd{}", (b'a' + n as u8) as char)).expect("disk")));
-    }
-    let t = std::time::Instant::now();
-    let r = vm.run(&kernel);
-    eprintln!("vm exited: {r:?} after {:?}", t.elapsed());
 }

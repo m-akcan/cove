@@ -1,0 +1,443 @@
+//! `skiff daemon`: the VM plus every host-side service, in one process.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use vmm::event::{Kqueue, empty_event};
+use vmm::virtio::balloon::{Balloon, BalloonStats};
+use vmm::virtio::blk::Blk;
+use vmm::virtio::fs::{Fs, FsShare};
+use vmm::virtio::rng::Rng;
+use vmm::virtio::vsock::{Vsock, VsockBackend, VsockHandle};
+use vmm::{Vm, VmConfig};
+
+use crate::{dns, paths};
+
+const GUEST_CID: u64 = 3;
+const PORT_CONTROL: u32 = 1;
+const PORT_TCP: u32 = 2;
+const PORT_DNS: u32 = 3;
+const GUEST_PORT_DOCKER: u32 = 2375;
+const GUEST_PORT_FORWARD: u32 = 2376;
+
+pub struct Options {
+    pub cpus: usize,
+    pub mem_mb: u64,
+    pub disk_gb: u64,
+}
+
+#[derive(Default)]
+struct Status {
+    ready: bool,
+    boot_ms: u64,
+    ports: BTreeSet<(String, u16, String)>,
+    guest_stats: Option<Value>,
+}
+
+struct Shared {
+    started: Instant,
+    status: Mutex<Status>,
+    control: Mutex<Option<UnixStream>>,
+    stats_waiters: Mutex<Vec<std::sync::mpsc::Sender<Value>>>,
+    balloon: Arc<BalloonStats>,
+    mem: Mutex<Option<Arc<vmm::memory::GuestMemory>>>,
+    tcp_conns: AtomicU64,
+    ports_kq: Arc<Kqueue>,
+}
+
+impl Shared {
+    fn send(&self, v: Value) -> bool {
+        let mut g = self.control.lock().unwrap();
+        if let Some(s) = g.as_mut() {
+            let mut line = v.to_string();
+            line.push('\n');
+            if s.write_all(line.as_bytes()).is_ok() {
+                return true;
+            }
+            *g = None;
+        }
+        false
+    }
+}
+
+fn unix_ns() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
+
+/// Answers the guest's connections to host vsock ports.
+struct Backend {
+    shared: Arc<Shared>,
+}
+
+impl VsockBackend for Backend {
+    fn wants_header(&self, port: u32) -> bool {
+        port == PORT_TCP
+    }
+
+    fn connect(&self, port: u32, header: Option<String>) -> io::Result<OwnedFd> {
+        log::debug!("guest connect port={port} header={header:?}");
+        match port {
+            PORT_CONTROL => {
+                let (a, b) = UnixStream::pair()?;
+                let shared = self.shared.clone();
+                std::thread::Builder::new().name("control".into()).spawn(move || control_loop(shared, b))?;
+                Ok(a.into())
+            }
+            PORT_DNS => {
+                let (a, b) = UnixStream::pair()?;
+                std::thread::spawn(move || dns::serve(b));
+                Ok(a.into())
+            }
+            PORT_TCP => {
+                let h = header.unwrap_or_default();
+                let addr = h.strip_prefix("tcp ").ok_or_else(|| io::Error::other("bad header"))?;
+                let mut sa: SocketAddr = addr.parse().map_err(|_| io::Error::other("bad address"))?;
+                if sa.ip() == std::net::IpAddr::V4(dns::HOST_ALIAS_IP) {
+                    sa.set_ip([127, 0, 0, 1].into());
+                }
+                let s = TcpStream::connect_timeout(&sa, Duration::from_secs(15))?;
+                let _ = s.set_nodelay(true);
+                self.shared.tcp_conns.fetch_add(1, Ordering::Relaxed);
+                Ok(s.into())
+            }
+            _ => Err(io::Error::new(io::ErrorKind::ConnectionRefused, "no such service")),
+        }
+    }
+}
+
+fn control_loop(shared: Arc<Shared>, s: UnixStream) {
+    *shared.control.lock().unwrap() = Some(s.try_clone().unwrap());
+    shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
+    for line in BufReader::new(s).lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        match msg["t"].as_str() {
+            Some("hello") => log::debug!("agent hello {}", msg["version"]),
+            Some("ready") => {
+                let mut st = shared.status.lock().unwrap();
+                st.ready = msg["docker"].as_bool().unwrap_or(false);
+                st.boot_ms = msg["boot_ms"].as_u64().unwrap_or(0);
+                log::info!(
+                    "docker ready={} (guest boot {} ms, {} ms since start)",
+                    st.ready,
+                    st.boot_ms,
+                    shared.started.elapsed().as_millis()
+                );
+            }
+            Some("ports") => {
+                let mut set = BTreeSet::new();
+                for p in msg["ports"].as_array().into_iter().flatten() {
+                    if let (Some(ip), Some(port), Some(ty)) = (p[0].as_str(), p[1].as_u64(), p[2].as_str()) {
+                        set.insert((ip.to_string(), port as u16, ty.to_string()));
+                    }
+                }
+                shared.status.lock().unwrap().ports = set;
+                shared.ports_kq.trigger(1);
+            }
+            Some("stats") => {
+                shared.status.lock().unwrap().guest_stats = Some(msg.clone());
+                for w in shared.stats_waiters.lock().unwrap().drain(..) {
+                    let _ = w.send(msg.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    *shared.control.lock().unwrap() = None;
+}
+
+/// Keeps host listeners in sync with the guest's published ports.
+fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
+    let kq = shared.ports_kq.clone();
+    let mut active: HashMap<(String, u16, String), Vec<TcpListener>> = HashMap::new();
+    let mut evs = [empty_event(); 32];
+    let mut last = BTreeSet::new();
+    loop {
+        let want = shared.status.lock().unwrap().ports.clone();
+        if want != last {
+            active.retain(|k, ls| {
+                let keep = want.contains(k);
+                if !keep {
+                    for l in ls.iter() {
+                        kq.delete_fd(l.as_raw_fd());
+                    }
+                    log::info!("port forward removed: {}:{}", k.0, k.1);
+                }
+                keep
+            });
+            for k in want.iter() {
+                if active.contains_key(k) || k.2 != "tcp" {
+                    continue;
+                }
+                let binds: Vec<String> = if k.0 == "127.0.0.1" {
+                    vec![format!("127.0.0.1:{}", k.1), format!("[::1]:{}", k.1)]
+                } else {
+                    vec![format!("0.0.0.0:{}", k.1), format!("[::]:{}", k.1)]
+                };
+                let mut ls = Vec::new();
+                for b in binds {
+                    match TcpListener::bind(b.as_str()) {
+                        Ok(l) => {
+                            let _ = l.set_nonblocking(true);
+                            let _ = kq.add_read(l.as_raw_fd(), l.as_raw_fd() as usize | (1 << 40));
+                            ls.push(l);
+                        }
+                        Err(e) => log::warn!("port forward {b}: {e}"),
+                    }
+                }
+                log::info!("port forward added: {}:{} ({} listeners)", k.0, k.1, ls.len());
+                active.insert(k.clone(), ls);
+            }
+            last = want;
+        }
+        let n = kq.wait(&mut evs, None).unwrap_or(0);
+        for ev in &evs[..n] {
+            let ud = ev.udata as usize;
+            if ud & (1 << 40) == 0 {
+                continue;
+            }
+            let fd = (ud & !(1 << 40)) as i32;
+            for (k, ls) in active.iter() {
+                for l in ls.iter().filter(|l| l.as_raw_fd() == fd) {
+                    while let Ok((s, _)) = l.accept() {
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_nodelay(true);
+                        vsock.connect_to_guest(GUEST_PORT_FORWARD, s.into(), format!("tcp 127.0.0.1:{}\n", k.1).into_bytes());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn exec_sock_listener(vsock: VsockHandle) -> io::Result<()> {
+    let p = paths::run_dir().join("exec.sock");
+    let _ = std::fs::remove_file(&p);
+    let l = UnixListener::bind(&p)?;
+    std::thread::Builder::new().name("exec.sock".into()).spawn(move || {
+        for s in l.incoming().flatten() {
+            vsock.connect_to_guest(2377, s.into(), Vec::new());
+        }
+    })?;
+    Ok(())
+}
+
+fn docker_sock_listener(vsock: VsockHandle) -> io::Result<()> {
+    let p = paths::docker_sock();
+    let _ = std::fs::remove_file(&p);
+    let l = UnixListener::bind(&p)?;
+    std::thread::Builder::new().name("docker.sock".into()).spawn(move || {
+        for s in l.incoming().flatten() {
+            vsock.connect_to_guest(GUEST_PORT_DOCKER, s.into(), Vec::new());
+        }
+    })?;
+    Ok(())
+}
+
+/// Process-wide resource usage for `skiff status`.
+pub fn self_usage() -> (u64, f64) {
+    #[repr(C)]
+    struct TaskVmInfo {
+        data: [u8; 512],
+    }
+    unsafe extern "C" {
+        fn mach_task_self() -> u32;
+        fn task_info(task: u32, flavor: u32, info: *mut u8, count: *mut u32) -> i32;
+    }
+    let mut info = TaskVmInfo { data: [0; 512] };
+    let mut count: u32 = 128;
+    unsafe { task_info(mach_task_self(), 22, info.data.as_mut_ptr(), &mut count) };
+    let footprint = u64::from_ne_bytes(info.data[144..152].try_into().unwrap());
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+    let cpu = ru.ru_utime.tv_sec as f64 + ru.ru_utime.tv_usec as f64 / 1e6 + ru.ru_stime.tv_sec as f64 + ru.ru_stime.tv_usec as f64 / 1e6;
+    (footprint, cpu)
+}
+
+fn control_socket(shared: Arc<Shared>, stop: Arc<AtomicBool>) -> io::Result<()> {
+    let p = paths::control_sock();
+    let _ = std::fs::remove_file(&p);
+    let l = UnixListener::bind(&p)?;
+    std::thread::Builder::new().name("skiff.sock".into()).spawn(move || {
+        for s in l.incoming().flatten() {
+            let shared = shared.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut w = s.try_clone().unwrap();
+                let mut line = String::new();
+                if BufReader::new(s).read_line(&mut line).is_err() {
+                    return;
+                }
+                let reply = match line.trim() {
+                    "status" => {
+                        let st = shared.status.lock().unwrap();
+                        let (fp, cpu) = self_usage();
+                        json!({
+                            "ready": st.ready,
+                            "boot_ms": st.boot_ms,
+                            "uptime_s": shared.started.elapsed().as_secs(),
+                            "pid": std::process::id(),
+                            "footprint_bytes": fp,
+                            "cpu_seconds": cpu,
+                            "returned_bytes": shared.balloon.reported_bytes.load(Ordering::Relaxed),
+                            "ports": st.ports.iter().map(|p| format!("{}:{}/{}", p.0, p.1, p.2)).collect::<Vec<_>>(),
+                            "tcp_connections": shared.tcp_conns.load(Ordering::Relaxed),
+                            "guest_ram_bytes": shared.mem.lock().unwrap().as_ref().map(|m| m.size()),
+                        })
+                    }
+                    "stats" => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        shared.stats_waiters.lock().unwrap().push(tx);
+                        shared.send(json!({"t": "stats"}));
+                        rx.recv_timeout(Duration::from_secs(3)).unwrap_or(json!({"error": "timeout"}))
+                    }
+                    "reclaim" => json!({"ok": shared.send(json!({"t": "reclaim"}))}),
+                    "stop" => {
+                        stop.store(true, Ordering::SeqCst);
+                        json!({"ok": shared.send(json!({"t": "shutdown"}))})
+                    }
+                    other => json!({"error": format!("unknown command {other}")}),
+                };
+                let _ = writeln!(w, "{reply}");
+            });
+        }
+    })?;
+    Ok(())
+}
+
+/// Resync the guest clock after the Mac sleeps (mach_absolute_time pauses
+/// during sleep, so the guest clock falls behind).
+fn clock_watch(shared: Arc<Shared>) {
+    let sleep_offset = || unsafe { hvf::mach_continuous_time() - hvf::mach_absolute_time() };
+    let mut last = sleep_offset();
+    loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let now = sleep_offset();
+        if now.abs_diff(last) > hvf::timebase_hz() {
+            log::info!("host woke from sleep; resyncing guest clock");
+            shared.send(json!({"t": "time", "unix_ns": unix_ns()}));
+        }
+        last = now;
+    }
+}
+
+fn ensure_disk(path: &Path, gb: u64) -> io::Result<()> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+    let want = gb << 30;
+    if f.metadata()?.len() < want {
+        f.set_len(want)?; // sparse on APFS
+    }
+    Ok(())
+}
+
+pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    std::fs::create_dir_all(paths::run_dir())?;
+    std::fs::create_dir_all(paths::log_dir())?;
+    std::fs::write(paths::pid_file(), std::process::id().to_string())?;
+
+    let assets = paths::assets();
+    let kernel = assets.join("Image");
+    let rootfs = assets.join("rootfs.erofs");
+    if !kernel.exists() || !rootfs.exists() {
+        return Err(io::Error::other(format!("guest assets not found in {} (run `make guest`)", assets.display())));
+    }
+    ensure_disk(&paths::data_disk(), opts.disk_gb)?;
+
+    let (balloon, balloon_stats) = Balloon::new();
+    let shared = Arc::new(Shared {
+        started: Instant::now(),
+        status: Mutex::new(Status::default()),
+        control: Mutex::new(None),
+        stats_waiters: Mutex::new(Vec::new()),
+        balloon: balloon_stats,
+        mem: Mutex::new(None),
+        tcp_conns: AtomicU64::new(0),
+        ports_kq: {
+            let kq = Kqueue::new()?;
+            kq.add_user(1)?;
+            kq
+        },
+    });
+
+    let console: Box<dyn Write + Send> = if foreground {
+        Box::new(io::stdout())
+    } else {
+        Box::new(std::fs::File::create(paths::log_dir().join("console.log"))?)
+    };
+    let cmdline = format!(
+        "console=ttyS0 root=/dev/vda rootfstype=erofs ro init=/sbin/skiff-agent quiet loglevel=4 \
+         panic=-1 cgroup_no_v1=all transparent_hugepage=madvise"
+    );
+    let mut vm = Vm::new(VmConfig { cpus: opts.cpus, mem_bytes: opts.mem_mb << 20, cmdline }, console)?;
+    *shared.mem.lock().unwrap() = Some(vm.memory());
+    vm.add_virtio(Box::new(Blk::open(&rootfs, true, "skiff-root")?));
+    vm.add_virtio(Box::new(Blk::open(&paths::data_disk(), false, "skiff-data")?));
+    let (vsock, handle) = Vsock::new(GUEST_CID, Arc::new(Backend { shared: shared.clone() }));
+    vm.add_virtio(Box::new(vsock));
+    vm.add_virtio(Box::new(balloon));
+    vm.add_virtio(Box::new(Rng::default()));
+    let share = Arc::new(FsShare::new("/", &["Users", "Volumes", "private"])?);
+    vm.add_virtio(Box::new(Fs::new("mac", share, 4)));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    docker_sock_listener(handle.clone())?;
+    exec_sock_listener(handle.clone())?;
+    control_socket(shared.clone(), stop.clone())?;
+    {
+        let (s, h) = (shared.clone(), handle.clone());
+        std::thread::Builder::new().name("ports".into()).spawn(move || port_forwarder(s, h))?;
+    }
+    {
+        let s = shared.clone();
+        std::thread::Builder::new().name("clock".into()).spawn(move || clock_watch(s))?;
+    }
+    // Ctrl-C / SIGTERM: graceful guest shutdown, then a hard stop.
+    {
+        let shared = shared.clone();
+        let state = vm.state();
+        std::thread::spawn(move || {
+            let mut set: libc::sigset_t = 0;
+            unsafe {
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGINT);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                let mut sig = 0;
+                libc::sigwait(&set, &mut sig);
+            }
+            log::info!("stopping");
+            shared.send(json!({"t": "shutdown"}));
+            std::thread::sleep(Duration::from_secs(20));
+            state.request_exit(vmm::ExitKind::PowerOff);
+        });
+        let mut set: libc::sigset_t = 0;
+        unsafe {
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGINT);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+    }
+
+    log::info!(
+        "starting VM: {} vCPUs, {} MiB RAM, assets {}",
+        opts.cpus,
+        opts.mem_mb,
+        assets.display()
+    );
+    let exit = vm.run(&kernel)?;
+    log::info!("VM exited: {exit:?}");
+    let _ = std::fs::remove_file(paths::docker_sock());
+    let _ = std::fs::remove_file(paths::control_sock());
+    let _ = std::fs::remove_file(paths::pid_file());
+    let _ = stop;
+    Ok(())
+}
