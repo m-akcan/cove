@@ -52,31 +52,47 @@ costing as little as possible while you aren't looking at it.
 
 ## Install
 
-You need an Apple silicon Mac with macOS 15 or later, and the `docker` command
-(`brew install docker` if you don't have it; Cove doesn't need Docker Desktop).
+You need an Apple silicon Mac with macOS 15 or later.
 
-### Download
+```bash
+curl -fsSL https://m-akcan.github.io/cove/install.sh | sh
+docker run --rm hello-world
+```
+
+[The script](docs/install.sh) downloads the newest release, checks its
+SHA-256, and installs Cove.app and the `cove` command. If you don't have the
+`docker` command, or its compose and buildx plugins, it gets them (with
+Homebrew if you have it, otherwise Docker's own builds). If no other Docker
+engine is set up, it makes `cove` your docker context; otherwise
+`docker context use cove` switches, and `docker context use default` switches
+back. Run it again to update.
+
+### Homebrew
+
+```bash
+brew tap m-akcan/cove
+brew trust m-akcan/cove     # Homebrew 7 asks you to trust a tap that isn't its own
+brew install m-akcan/cove/cove
+docker context use cove
+```
+
+This installs the app, the `cove` command, and `docker` with compose and
+buildx. `brew upgrade cove` stops the engine before replacing the app.
+
+### By hand
 
 Get `Cove-<version>.dmg` from
 [Releases](https://github.com/m-akcan/cove/releases) and drag Cove to
 Applications. Cove is an unofficial project: the app isn't signed with an
-Apple Developer ID or notarized, so macOS blocks it until you run this once:
+Apple Developer ID or notarized, so a downloaded copy is blocked until you run
+this once (the script and Homebrew do it for you):
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Cove.app
 ```
 
-Open Cove, then point `docker` at it:
-
-```bash
-export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock   # e.g. in ~/.zshrc
-docker run --rm hello-world
-```
-
-The `cove` command is inside the app. To put it on your PATH:
-`ln -s /Applications/Cove.app/Contents/Helpers/cove /opt/homebrew/bin/cove`.
-`cove context` creates a `cove` docker context if you'd rather use
-`docker --context cove`. Cove never changes your current context.
+The `cove` command is in `Cove.app/Contents/Helpers`, and `cove context`
+creates the `cove` docker context.
 
 ### Build from source
 

@@ -295,21 +295,21 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
 <section id="install">
   <div class="wrap">
     <h2>Install</h2>
-    <p class="sub">An Apple silicon Mac with macOS 15 or later, and the <code>docker</code>
-      command (<code>brew install docker</code>). Cove is an unofficial project: the app isn't
-      signed with an Apple Developer ID.</p>
+    <p class="sub">An Apple silicon Mac with macOS 15 or later. One line in Terminal does the
+      rest.</p>
     <div class="steps">
       <div class="card">
-        <h4>Download</h4>
-<pre><code># 1. Cove-&lt;version&gt;.dmg from Releases → drag to Applications
-# 2. it isn't notarized, so once:
-xattr -dr com.apple.quarantine /Applications/Cove.app
-
-# 3. open Cove, then:
-export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
+        <h4>Install</h4>
+<pre><code>curl -fsSL https://m-akcan.github.io/cove/install.sh | sh
 docker run --rm hello-world</code></pre>
-        <p><a href="https://github.com/m-akcan/cove/releases">Releases</a> ·
-          the <code>cove</code> command is in <code>Cove.app/Contents/Helpers</code>.</p>
+        <p>Installs Cove.app and the <code>cove</code> command, and gets <code>docker</code>
+          with compose and buildx if you don't have them. Run it again to update.
+          <a href="install.sh">Read the script</a>.</p>
+<pre><code># or with Homebrew
+brew tap m-akcan/cove
+brew trust m-akcan/cove
+brew install m-akcan/cove/cove
+docker context use cove</code></pre>
       </div>
       <div class="card">
         <h4>Or build from source</h4>
