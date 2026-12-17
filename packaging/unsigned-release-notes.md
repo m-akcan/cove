@@ -4,7 +4,12 @@ Install or update with:
 curl -fsSL https://m-akcan.github.io/cove/install.sh | sh
 ```
 
-or with Homebrew: `brew install m-akcan/cove/cove`.
+or with Homebrew:
+
+```bash
+brew tap m-akcan/cove && brew trust m-akcan/cove
+brew install m-akcan/cove/cove
+```
 
 To install the DMG by hand: this build isn't signed with an Apple Developer ID
 or notarized, so after dragging Cove to Applications, run once:

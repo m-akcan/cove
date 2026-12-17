@@ -70,12 +70,14 @@ back. Run it again to update.
 ### Homebrew
 
 ```bash
+brew tap m-akcan/cove
+brew trust m-akcan/cove     # Homebrew 7 asks you to trust a tap that isn't its own
 brew install m-akcan/cove/cove
 docker context use cove
 ```
 
 This installs the app, the `cove` command, and `docker` with compose and
-buildx.
+buildx. `brew upgrade cove` stops the engine before replacing the app.
 
 ### By hand
 
