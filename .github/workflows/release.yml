@@ -134,7 +134,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --draft --prerelease \
             --title "Cove ${GITHUB_REF_NAME#v} (unsigned)" \
             --notes-file packaging/unsigned-release-notes.md \
-            dist/Cove-*.dmg dist/Cove-*.dmg.sha256
+            dist/Cove-*.dmg dist/Cove-*.dmg.sha256 dist/cove.rb
 
       - name: Remove the signing keychain
         if: always() && env.HAVE_CERT == 'true'

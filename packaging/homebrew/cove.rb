@@ -1,7 +1,7 @@
 # Homebrew cask for Cove. scripts/release.sh fills in @VERSION@ and @SHA256@
 # and writes the result to dist/cove.rb; copy that to Casks/cove.rb in the
-# tap repository (github.com/m-akcan/homebrew-cove), then:
-#   brew install --cask m-akcan/cove/cove
+# tap repository (github.com/m-akcan/homebrew-cove). Users then run:
+#   brew install m-akcan/cove/cove
 cask "cove" do
   version "@VERSION@"
   sha256 "@SHA256@"
@@ -13,9 +13,25 @@ cask "cove" do
 
   depends_on arch: :arm64
   depends_on macos: ">= :sequoia"
+  # Cove runs Docker's engine; these are the commands that talk to it
+  depends_on formula: "docker"
+  depends_on formula: "docker-compose"
+  depends_on formula: "docker-buildx"
 
   app "Cove.app"
   binary "#{appdir}/Cove.app/Contents/Helpers/cove"
+
+  # The app isn't signed with an Apple Developer ID, so macOS would refuse to
+  # open it; installing it through this cask is the consent to run it.
+  # Then add a `cove` docker context (it doesn't switch to it).
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args:         ["-dr", "com.apple.quarantine", "#{appdir}/Cove.app"],
+                   must_succeed: false
+    system_command "#{appdir}/Cove.app/Contents/Helpers/cove",
+                   args:         ["context"],
+                   must_succeed: false
+  end
 
   # stop the engine before its files go (uninstall and upgrade); containers
   # stop with it and start again with the engine
@@ -30,8 +46,8 @@ cask "cove" do
   zap trash: "~/.cove"
 
   caveats <<~EOS
-    Cove runs Docker's engine; it doesn't install the docker command.
-    If you don't have it:  brew install docker
-    Then:  export DOCKER_HOST=unix://$HOME/.cove/run/docker.sock
+    Open Cove from Applications, then use it with:
+      docker context use cove
+    (docker context use default switches back.)
   EOS
 end
