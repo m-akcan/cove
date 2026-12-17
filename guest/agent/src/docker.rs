@@ -121,11 +121,27 @@ pub fn socket_bridge() {
 
 pub type Port = (String, u16, String);
 
-fn published_ports() -> BTreeSet<Port> {
-    let mut set = BTreeSet::new();
-    let Ok((200, body)) = request("GET", "/containers/json") else { return set };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else { return set };
+/// What the Mac needs to know about running containers: published ports,
+/// and the Mac folders they bind-mount (for file change events).
+#[derive(Default, PartialEq, Clone)]
+pub struct State {
+    pub ports: BTreeSet<Port>,
+    pub binds: BTreeSet<String>,
+}
+
+fn published_ports() -> State {
+    let mut st = State::default();
+    let Ok((200, body)) = request("GET", "/containers/json") else { return st };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else { return st };
+    let set = &mut st.ports;
     for c in v.as_array().into_iter().flatten() {
+        for m in c["Mounts"].as_array().into_iter().flatten() {
+            if m["Type"] == "bind" {
+                if let Some(src) = m["Source"].as_str() {
+                    st.binds.insert(src.to_string());
+                }
+            }
+        }
         for p in c["Ports"].as_array().into_iter().flatten() {
             if let (Some(pub_port), Some(ty)) = (p["PublicPort"].as_u64(), p["Type"].as_str()) {
                 let ip = p["IP"].as_str().unwrap_or("0.0.0.0").to_string();
@@ -136,12 +152,12 @@ fn published_ports() -> BTreeSet<Port> {
             }
         }
     }
-    set
+    st
 }
 
-/// Follow docker events; push the full published-port set on every change.
-pub fn watch_ports(tx: Sender<BTreeSet<Port>>) {
-    let mut last = BTreeSet::new();
+/// Follow docker events; push the full state on every change.
+pub fn watch_ports(tx: Sender<State>) {
+    let mut last = State::default();
     loop {
         let current = published_ports();
         if current != last {

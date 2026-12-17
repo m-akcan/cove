@@ -19,7 +19,7 @@ use vmm::virtio::rng::Rng;
 use vmm::virtio::vsock::{Vsock, VsockBackend, VsockHandle};
 use vmm::{Vm, VmConfig};
 
-use crate::{dns, k8s, paths, relay};
+use crate::{dns, k8s, paths, relay, watch};
 
 const GUEST_CID: u64 = 3;
 const PORT_CONTROL: u32 = 1;
@@ -98,6 +98,25 @@ impl Shared {
 
 fn unix_ns() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
+
+static WATCHER: std::sync::OnceLock<watch::Watcher> = std::sync::OnceLock::new();
+
+/// A huge batch (a checkout, an npm install) becomes its folders: watchers
+/// rescan a folder whose entry changed, and thousands of single nudges
+/// would cost more than they help.
+fn coarsen(mut paths: Vec<String>) -> Vec<String> {
+    const MAX: usize = 512;
+    paths.sort();
+    paths.dedup();
+    if paths.len() <= MAX {
+        return paths;
+    }
+    let mut dirs: Vec<String> = paths.iter().filter_map(|p| p.rsplit_once('/').map(|(d, _)| d.to_string())).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.truncate(MAX);
+    dirs
 }
 
 /// Answers the guest's connections to host vsock ports.
@@ -199,6 +218,13 @@ fn control_loop(shared: Arc<Shared>, s: UnixStream) {
                         log::info!("kubernetes: {note}");
                         shared.status.lock().unwrap().k8s_note = Some(note);
                     });
+                }
+            }
+            Some("binds") => {
+                // Mac folders bind-mounted into running containers
+                let paths = msg["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+                if let Some(w) = WATCHER.get() {
+                    w.set(paths);
                 }
             }
             Some("ports") => {
@@ -630,6 +656,15 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         },
         resident: Mutex::new(None),
     });
+    {
+        // file events for bind mounts: changed paths go to the agent
+        let weak = Arc::downgrade(&shared);
+        let _ = WATCHER.set(watch::Watcher::new(move |paths| {
+            if let Some(shared) = weak.upgrade() {
+                shared.send(json!({"t": "changed", "paths": coarsen(paths)}));
+            }
+        }));
+    }
 
     let console: Box<dyn Write + Send> = if foreground {
         Box::new(io::stdout())
