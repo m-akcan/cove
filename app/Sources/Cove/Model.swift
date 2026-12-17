@@ -23,6 +23,9 @@ final class EngineMonitor: ObservableObject {
 
 enum DetailTab: String, CaseIterable { case logs = "Logs", stats = "Stats", terminal = "Terminal", info = "Info" }
 
+/// The container list's All / Running / Stopped switch.
+enum StateFilter: String, CaseIterable { case all = "All", running = "Running", stopped = "Stopped" }
+
 enum Pane: String, CaseIterable, Identifiable {
     case containers = "Containers"
     case images = "Images"
@@ -62,6 +65,7 @@ final class AppModel: ObservableObject {
     @Published var selectedContainer: String?
     @Published var detailTab: DetailTab = .logs
     @Published var search = ""
+    @Published var stateFilter: StateFilter = .all
     @Published var error: String?
     @Published var busy: Set<String> = []
 
@@ -411,8 +415,13 @@ final class AppModel: ObservableObject {
     /// Containers grouped by compose project; standalone ones under nil.
     var groupedContainers: [(project: String?, items: [Container])] {
         let q = search.lowercased()
-        let filtered = q.isEmpty ? containers : containers.filter {
-            $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
+        let filtered = containers.filter {
+            switch stateFilter {
+            case .all: break
+            case .running: guard $0.isRunning else { return false }
+            case .stopped: guard !$0.isRunning else { return false }
+            }
+            return q.isEmpty || $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
         }
         var groups: [String: [Container]] = [:]
         var loose: [Container] = []
@@ -451,6 +460,9 @@ final class AppModel: ObservableObject {
             c("ollama", "ollama/ollama:latest", "running", "Up 25 minutes", [11434]),
             c("quirky_hopper", "alpine:3.25", "exited", "Exited (0) 2 minutes ago"),
             c("docs-preview", "squidfunk/mkdocs-material", "exited", "Exited (137) 1 hour ago", [8000]),
+            c("billing-worker", "localhost:5000/acme/billing:dev@sha256:9f86d081884c7d65", "running", "Up 12 minutes (unhealthy)", project: "billing", service: "worker"),
+            c("billing-ledger", "acme/ledger:dev", "exited", "Exited (1) 4 minutes ago", project: "billing", service: "ledger"),
+            c("billing-store-1", "minio/minio:latest", "running", "Up 12 minutes (healthy)", [9000, 9001], project: "billing", service: "store"),
         ]
         selectedContainer = containers.first?.id
         images = [

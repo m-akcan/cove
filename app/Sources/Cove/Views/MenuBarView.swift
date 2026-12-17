@@ -9,7 +9,11 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "water.waves").foregroundStyle(Color.coveAccent)
+                Image(systemName: "water.waves")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.coveAccent.gradient))
                 Text("Cove").font(.system(size: 13, weight: .semibold))
                 Spacer()
                 StatusDot(color: model.engine == .running ? .running : (model.engine == .stopped ? .secondary : .orange),
@@ -21,12 +25,14 @@ struct MenuBarView: View {
             .padding(.bottom, 8)
 
             if model.engine == .running, let s = monitor.status {
-                HStack(spacing: 14) {
+                HStack(spacing: 0) {
                     MiniStat(label: "Memory", value: Fmt.mib(s.footprint))
-                    MiniStat(label: "Containers", value: "\(model.runningCount)/\(model.containers.count)")
+                    MiniStat(label: "Running", value: "\(model.runningCount)/\(model.containers.count)")
                     MiniStat(label: "Uptime", value: Fmt.duration(s.uptime))
                 }
-                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 10)
                 .padding(.bottom, 10)
 
                 let running = model.containers.filter(\.isRunning)
@@ -83,10 +89,11 @@ struct MiniStat: View {
     let label: String
     let value: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(spacing: 1) {
             Text(value).font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
             Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -96,8 +103,8 @@ struct MenuContainerRow: View {
     @ViewState private var hover = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            StatusDot(color: .running)
+        HStack(spacing: 9) {
+            ContainerIcon(art: container.art, size: 22, badge: container.health == "unhealthy" ? .orange : nil)
             VStack(alignment: .leading, spacing: 0) {
                 Text(container.displayName).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 if let p = container.composeProject {

@@ -47,6 +47,8 @@ enum Snapshotter {
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
+        let missing = IconCatalog.missingSymbols()
+        if !missing.isEmpty { print("missing SF Symbols: \(missing.joined(separator: ", "))") }
         let model = AppModel(fixtures: true)
         model.loadFixtures()
         let size = NSSize(width: 1120, height: 700)
@@ -60,7 +62,7 @@ enum Snapshotter {
         model.engine = .stopped
         shoot("engine-off", size: size, RootView(), model: model, dir: dir, dark: dark)
         model.loadFixtures()
-        shoot("menubar", size: NSSize(width: 300, height: 380), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
+        shoot("menubar", size: NSSize(width: 300, height: 470), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
     static func shoot(_ name: String, size: NSSize, _ view: some View, model: AppModel, dir: URL, dark: Bool, settle: Double = 0.9) {
         let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor))
@@ -76,7 +78,13 @@ enum Snapshotter {
         } else {
             win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         }
-        win.orderFront(nil)
+        if ProcessInfo.processInfo.environment["COVE_SNAP_KEY"] != nil {
+            // focused-window look: accent-coloured selection
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+        } else {
+            win.orderFront(nil)
+        }
         wait(settle)
         host.layoutSubtreeIfNeeded()
         if ProcessInfo.processInfo.environment["COVE_SNAP_ONSCREEN"] != nil {

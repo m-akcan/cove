@@ -11,9 +11,9 @@ struct ImagesScreen: View {
         let shown = filter.isEmpty ? model.images : model.images.filter { $0.tag.localizedCaseInsensitiveContains(filter) }
         Table(shown, selection: $selection) {
             TableColumn("Repository") { img in
-                HStack(spacing: 6) {
-                    Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
-                    Text(img.repository).fontWeight(.medium)
+                HStack(spacing: 8) {
+                    ContainerIcon(art: img.art, size: 20, dimmed: !model.imageInUse(img))
+                    Text(img.repository).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 }
             }
             .width(min: 180, ideal: 260)
@@ -23,7 +23,8 @@ struct ImagesScreen: View {
             TableColumn("Size") { img in Text(Fmt.bytes(img.size)).monospacedDigit() }.width(min: 70, ideal: 90)
             TableColumn("In use") { img in
                 if model.imageInUse(img) {
-                    Text("In use").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.running)
+                    Label("In use", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.running)
                 } else {
                     Text("Unused").font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
@@ -140,11 +141,14 @@ struct EngineScreen: View {
                         }
                     }
                     MemoryBar(resident: s.guestResident, ceiling: s.guestRAM)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
-                        Metric(title: "Returned to macOS", value: Fmt.mib(s.returned), caption: "freed guest memory, since start")
-                        Metric(title: "CPU time", value: "\(s.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) s", caption: "total, all vCPUs")
-                        Metric(title: "Uptime", value: Fmt.duration(s.uptime), caption: "booted in \(s.bootMs) ms")
-                        Metric(title: "Published ports", value: "\(s.ports.count)", caption: s.ports.prefix(2).joined(separator: ", "))
+                    // one row of four, or two by two: never three and an orphan
+                    let tiles = metricTiles(s)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { ForEach(tiles.indices, id: \.self) { tiles[$0].frame(minWidth: 150) } }
+                        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                            GridRow { tiles[0]; tiles[1] }
+                            GridRow { tiles[2]; tiles[3] }
+                        }
                     }
                     if s.fastDisk {
                         Label("Fast disk is on. A sudden power cut can damage Docker's disk.", systemImage: "exclamationmark.triangle.fill")
@@ -229,6 +233,15 @@ struct EngineScreen: View {
         .navigationTitle("Engine")
         .navigationSubtitle(model.engine == .running ? "Running" : "Stopped")
     }
+
+    private func metricTiles(_ s: EngineStatus) -> [Metric] {
+        [
+            Metric(title: "Returned to macOS", symbol: "arrow.uturn.backward.circle", value: Fmt.mib(s.returned), caption: "freed guest memory, since start"),
+            Metric(title: "CPU time", symbol: "cpu", value: "\(s.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) s", caption: "total, all vCPUs"),
+            Metric(title: "Uptime", symbol: "clock", value: Fmt.duration(s.uptime), caption: "booted in \(s.bootMs) ms"),
+            Metric(title: "Published ports", symbol: "network", value: "\(s.ports.count)", caption: s.ports.prefix(2).joined(separator: ", ")),
+        ]
+    }
 }
 
 struct MemoryBar: View {
@@ -257,12 +270,17 @@ struct MemoryBar: View {
 
 struct Metric: View {
     let title: String
+    var symbol: String?
     let value: String
     let caption: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).tracking(0.6)
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).foregroundStyle(Color.coveAccent) }
+                Text(title.uppercased()).foregroundStyle(.secondary).tracking(0.6).lineLimit(1)
+            }
+            .font(.system(size: 10, weight: .semibold))
             Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
             Text(caption).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
         }

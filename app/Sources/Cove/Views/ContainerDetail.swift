@@ -146,6 +146,7 @@ struct ContainerDetail: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
+                ContainerIcon(art: container.art, size: 44, dimmed: !container.isRunning)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(container.kubePod ?? container.name)  // pods: the pod, not k8s_…_0
                         .font(.system(size: 18, weight: .semibold))
@@ -154,15 +155,13 @@ struct ContainerDetail: View {
                         .textSelection(.enabled)
                     HStack(spacing: 6) {
                         StatusPill(container: container)
+                        if let h = container.health { HealthBadge(health: h).fixedSize() }
                         Text(container.image)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                        Text(container.shortID)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize()
+                            .help(container.image)
                     }
                     .font(.system(size: 12))
                 }
@@ -191,9 +190,9 @@ struct ContainerDetail: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 300)
-                Spacer()
-                PortChips(ports: container.publishedPorts)
+                .frame(maxWidth: 300)
+                Spacer(minLength: 8)
+                PortChips(ports: container.publishedPorts).fixedSize()
             }
         }
     }
@@ -225,12 +224,22 @@ struct HeaderButton: View {
 struct StatusPill: View {
     let container: Container
     var body: some View {
-        Text(container.state.capitalized)
-            .font(.system(size: 10, weight: .semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color(for: container).opacity(0.18), in: Capsule())
-            .foregroundStyle(container.isRunning ? Color.running : .secondary)
+        let c = color(for: container)
+        HStack(spacing: 4) {
+            Circle().fill(c).frame(width: 6, height: 6)
+            Text(label)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(c.opacity(0.16), in: Capsule())
+        .foregroundStyle(container.isRunning || container.failed ? c : .secondary)
+        .fixedSize()
+    }
+
+    private var label: String {
+        if let code = container.exitCode, container.failed { return "Exited \(code)" }
+        return container.state.capitalized
     }
 }
 
