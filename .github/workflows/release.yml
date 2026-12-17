@@ -41,6 +41,7 @@ jobs:
           path: |
             guest/out/Image
             guest/out/rootfs.erofs
+            guest/out/packages.txt
           if-no-files-found: error
 
   mac:
