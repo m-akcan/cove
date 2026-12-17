@@ -179,8 +179,9 @@ fn udp_forward(mut c: std::fs::File, addr: &str) {
     let Ok(reply) = sock.try_clone() else { return };
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done2 = done.clone();
-    // replies: until the socket is shut down below
-    let t = std::thread::spawn(move || {
+    // replies: until the socket is shut down below (Builder: PID 1 aborts
+    // on a panic, so a failed spawn just ends this client)
+    let t = std::thread::Builder::new().spawn(move || {
         let mut buf = vec![0u8; 65536];
         while let Ok(n) = reply.recv(&mut buf) {
             if done2.load(std::sync::atomic::Ordering::Relaxed) {
@@ -193,6 +194,7 @@ fn udp_forward(mut c: std::fs::File, addr: &str) {
             }
         }
     });
+    let Ok(t) = t else { return };
     let mut len = [0u8; 2];
     let mut buf = vec![0u8; 65536];
     while c.read_exact(&mut len).is_ok() {

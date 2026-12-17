@@ -17,7 +17,9 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::sys::{self, log};
 
@@ -61,24 +63,43 @@ pub fn run(tun: File) {
     let out = Arc::new(Mutex::new(tun.try_clone().expect("dup tun")));
     let mut tun = tun;
     let mut buf = vec![0u8; MTU + 64];
+    let mut frags = Reassembly::default();
     loop {
         let n = match tun.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return log(&format!("tun read: {e}")),
         };
-        let Some((key, body)) = parse(&buf[..n]) else { continue };
+        // datagrams over the containers' MTU leave the VM in fragments
+        let whole;
+        let pkt = if is_fragment(&buf[..n]) {
+            match frags.add(&buf[..n]) {
+                Some(p) => {
+                    whole = p;
+                    &whole[..]
+                }
+                None => continue,
+            }
+        } else {
+            &buf[..n]
+        };
+        let Some((key, body)) = parse(pkt) else { continue };
         let existing = flows.lock().unwrap().get(&key).cloned();
         let stream = match existing {
             Some(s) => s,
             None => match open(key) {
                 Ok(s) => {
+                    let Ok(reader) = s.try_clone() else { continue };
                     let s = Arc::new(Mutex::new(s));
-                    flows.lock().unwrap().insert(key, s.clone());
-                    let (flows, out, mine, reader) = (flows.clone(), out.clone(), s.clone(), s.lock().unwrap().try_clone());
-                    if let Ok(reader) = reader {
-                        std::thread::spawn(move || replies(key, reader, mine, out, flows));
+                    let (flows2, out, mine) = (flows.clone(), out.clone(), s.clone());
+                    // PID 1 aborts on a panic, so a failed spawn must not panic
+                    let spawned = std::thread::Builder::new()
+                        .stack_size(64 * 1024)
+                        .spawn(move || replies(key, reader, mine, out, flows2));
+                    if spawned.is_err() {
+                        continue;
                     }
+                    flows.lock().unwrap().insert(key, s.clone());
                     s
                 }
                 Err(_) => continue, // the Mac is unreachable; the packet is lost, as on a real network
@@ -100,8 +121,7 @@ fn parse(p: &[u8]) -> Option<(Key, Vec<u8>)> {
     let ihl = ((p[0] & 0x0f) as usize) * 4;
     let total = (u16::from_be_bytes([p[2], p[3]]) as usize).min(p.len());
     // fragments: rare for UDP sent from containers, dropped
-    let frag = u16::from_be_bytes([p[6], p[7]]);
-    if ihl < 20 || total < ihl || frag & 0x3fff != 0 {
+    if ihl < 20 || total < ihl || is_fragment(p) {
         return None;
     }
     let src = Ipv4Addr::new(p[12], p[13], p[14], p[15]);
@@ -179,11 +199,92 @@ fn checksum(parts: &[&[u8]]) -> u16 {
     !(sum as u16)
 }
 
+fn is_fragment(p: &[u8]) -> bool {
+    p.len() >= 20 && u16::from_be_bytes([p[6], p[7]]) & 0x3fff != 0
+}
+
+/// IPv4 fragments waiting for the rest of their datagram. Bounded, and
+/// cleaned up as packets arrive, so no timer runs.
+#[derive(Default)]
+struct Reassembly {
+    pending: HashMap<(u32, u32, u8, u16), Partial>,
+}
+
+struct Partial {
+    started: Instant,
+    header: Vec<u8>,
+    parts: Vec<(usize, Vec<u8>)>,
+    total: Option<usize>,
+}
+
+impl Reassembly {
+    const MAX: usize = 64;
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    fn add(&mut self, p: &[u8]) -> Option<Vec<u8>> {
+        let ihl = ((p[0] & 0x0f) as usize) * 4;
+        let len = (u16::from_be_bytes([p[2], p[3]]) as usize).min(p.len());
+        if ihl < 20 || len < ihl {
+            return None;
+        }
+        let frag = u16::from_be_bytes([p[6], p[7]]);
+        let off = ((frag & 0x1fff) as usize) * 8;
+        let more = frag & 0x2000 != 0;
+        let key = (
+            u32::from_be_bytes([p[12], p[13], p[14], p[15]]),
+            u32::from_be_bytes([p[16], p[17], p[18], p[19]]),
+            p[9],
+            u16::from_be_bytes([p[4], p[5]]),
+        );
+        let now = Instant::now();
+        self.pending.retain(|_, v| now.duration_since(v.started) < Self::TIMEOUT);
+        if !self.pending.contains_key(&key) && self.pending.len() >= Self::MAX {
+            return None;
+        }
+        let e = self.pending.entry(key).or_insert_with(|| Partial { started: now, header: p[..ihl].to_vec(), parts: Vec::new(), total: None });
+        if off == 0 {
+            e.header = p[..ihl].to_vec();
+        }
+        if !more {
+            e.total = Some(off + len - ihl);
+        }
+        e.parts.push((off, p[ihl..len].to_vec()));
+        let total = e.total?;
+        e.parts.sort_by_key(|x| x.0);
+        let mut have = 0;
+        for (o, d) in &e.parts {
+            if *o > have {
+                return None; // a hole
+            }
+            have = have.max(o + d.len());
+        }
+        if have < total || total > 65515 {
+            return None;
+        }
+        let e = self.pending.remove(&key)?;
+        let mut payload = vec![0u8; total];
+        for (o, d) in &e.parts {
+            let end = (o + d.len()).min(total);
+            payload[*o..end].copy_from_slice(&d[..end - o]);
+        }
+        let mut whole = e.header;
+        let hl = whole.len();
+        whole[2..4].copy_from_slice(&((hl + total) as u16).to_be_bytes());
+        whole[6..8].copy_from_slice(&[0, 0]);
+        whole.extend_from_slice(&payload);
+        Some(whole)
+    }
+}
+
+static IP_ID: AtomicU16 = AtomicU16::new(1);
+
 fn ipv4_header(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, payload_len: usize) -> [u8; 20] {
     let mut h = [0u8; 20];
     h[0] = 0x45;
     h[2..4].copy_from_slice(&((20 + payload_len) as u16).to_be_bytes());
-    h[6] = 0x40; // don't fragment
+    // no don't-fragment: replies over the containers' 1500-byte MTU are
+    // fragmented on the way to them, which needs an ID
+    h[4..6].copy_from_slice(&IP_ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
     h[8] = 64; // TTL
     h[9] = proto;
     h[12..16].copy_from_slice(&src.octets());
