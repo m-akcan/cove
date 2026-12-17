@@ -9,6 +9,7 @@ mod docker;
 mod k8s;
 mod net;
 mod sys;
+mod tun;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -122,6 +123,86 @@ fn mount_data() {
     let _ = std::os::unix::fs::symlink("/run", "/var/run");
 }
 
+/// mtime that tells the Mac's file server "changed on the Mac, don't
+/// apply" (vmm::virtio::fs::NUDGE_MTIME).
+const NUDGE_MTIME: (i64, i64) = (1, 777_777_777);
+
+/// `path` changed on the Mac. Drop its cached pages, so the next read gets
+/// the new contents, then set the nudge mtime: the Mac's file server ignores
+/// it and answers with the file's real attributes, and the kernel raises
+/// IN_MODIFY for every inotify watch on the file.
+///
+/// After an atomic save (write a temp file, rename it over the original) or
+/// a new file, the guest may still have the old entry, or "no such file",
+/// cached for a second. Listing the folder makes the FUSE driver replace
+/// stale entries, so on ENOENT the folder is read once and the nudge tried
+/// again. A path that is really gone nudges its folder instead.
+fn nudge(path: &str) {
+    let shared = ["/Users/", "/Volumes/", "/private/"];
+    if !shared.iter().any(|s| path.starts_with(s)) {
+        return;
+    }
+    if try_nudge(path).is_ok() {
+        return;
+    }
+    let Some((dir, _)) = path.rsplit_once('/') else { return };
+    if dir.is_empty() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        entries.for_each(drop);
+    }
+    if try_nudge(path).is_err() {
+        let _ = try_nudge(dir);
+    }
+}
+
+/// Err when `path` doesn't exist (as far as the guest knows).
+fn try_nudge(path: &str) -> Result<(), ()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let md = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    if md.file_type().is_file() {
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path) {
+            unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        }
+    } else if !md.is_dir() {
+        return Ok(()); // symlinks, sockets, fifos: nothing to tell
+    }
+    let c = std::ffi::CString::new(path).map_err(|_| ())?;
+    let ts = [
+        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        libc::timespec { tv_sec: NUDGE_MTIME.0, tv_nsec: NUDGE_MTIME.1 },
+    ];
+    let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        return Err(()); // the guest's entry was stale: the file was replaced or removed
+    }
+    Ok(())
+}
+
+/// Run x86-64 (amd64) programs through qemu user-mode emulation. Rosetta for
+/// Linux only works inside Virtualization.framework VMs, so this is the
+/// fallback: correct for most programs, several times slower than native.
+/// F opens the static emulator now, so containers don't need their own copy;
+/// P keeps argv[0] (busybox-style multi-call binaries need it); C runs
+/// setuid programs with their own credentials.
+fn register_x86_64() {
+    const QEMU: &str = "/usr/bin/qemu-x86_64";
+    if !std::path::Path::new(QEMU).exists() {
+        return;
+    }
+    if let Err(e) = sys::mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "") {
+        return log(&format!("binfmt_misc: {e}"));
+    }
+    let magic = r"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00";
+    let mask = r"\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff";
+    let rule = format!(":qemu-x86_64:M::{magic}:{mask}:{QEMU}:POCF");
+    if std::fs::write("/proc/sys/fs/binfmt_misc/register", rule).is_err() {
+        log("binfmt_misc: registering qemu-x86_64 failed");
+    }
+}
+
 fn tune() {
     for (k, v) in [
         ("/proc/sys/net/ipv4/ip_forward", "1"),
@@ -205,6 +286,10 @@ fn control_loop(ctrl: Control, time_tx: mpsc::Sender<()>, shutdown_tx: mpsc::Sen
                     if let Some(tx) = first.take() {
                         let _ = tx.send(());
                     }
+                }
+                Some("changed") => {
+                    let paths: Vec<String> = msg["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+                    let _ = std::thread::Builder::new().spawn(move || paths.iter().for_each(|p| nudge(p)));
                 }
                 Some("shutdown") => {
                     let _ = shutdown_tx.send(());
@@ -385,6 +470,7 @@ fn main() {
 
     mount_data();
     tune();
+    register_x86_64();
     net::setup();
     std::thread::spawn(docker::socket_bridge);
     std::thread::spawn(net::forward_listener);
@@ -404,9 +490,16 @@ fn main() {
             send(&ctrl, &serde_json::json!({"t": "ready", "docker": ok, "boot_ms": t0.elapsed().as_millis() as u64}));
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || docker::watch_ports(tx));
-            for ports in rx {
-                *DOCKER_PORTS.lock().unwrap() = ports;
-                publish_ports();
+            let mut binds = std::collections::BTreeSet::new();
+            for st in rx {
+                if *DOCKER_PORTS.lock().unwrap() != st.ports {
+                    *DOCKER_PORTS.lock().unwrap() = st.ports;
+                    publish_ports();
+                }
+                if binds != st.binds {
+                    binds = st.binds;
+                    report(serde_json::json!({"t": "binds", "paths": binds}));
+                }
             }
         });
     }

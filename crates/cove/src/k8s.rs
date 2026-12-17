@@ -6,6 +6,9 @@ use std::process::Command;
 
 use crate::paths;
 
+/// Port of the Kubernetes API inside the VM (and on the Mac, if it's free)
+pub const API_PORT: u16 = 6443;
+
 pub const VERSION: &str = "v1.37.3+k3s1";
 /// sha256 of k3s-arm64 for VERSION, from the release's sha256sum-arm64.txt
 const SHA256: &str = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84";
@@ -74,6 +77,11 @@ pub fn binary() -> Result<PathBuf, String> {
     }
     let _ = std::fs::write(ok, SHA256);
     Ok(bin)
+}
+
+/// Point the kubeconfig at the API's port on the Mac.
+pub fn with_api_port(yaml: &str, port: u16) -> String {
+    yaml.replace(&format!("https://127.0.0.1:{API_PORT}"), &format!("https://127.0.0.1:{port}"))
 }
 
 /// k3s names everything "default"; call it "cove" on the Mac.
@@ -214,6 +222,13 @@ mod tests {
         let merged = std::fs::read_to_string(&real).unwrap();
         assert!(merged.contains("name: cove") && merged.contains("current-context: prod"), "{merged}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn api_port_rewrite() {
+        let y = super::with_api_port(K3S, 16443);
+        assert!(y.contains("server: https://127.0.0.1:16443\n") && !y.contains(":6443\n"), "{y}");
+        assert_eq!(super::with_api_port(K3S, 6443), K3S);
     }
 
     #[test]

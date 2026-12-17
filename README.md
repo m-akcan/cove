@@ -127,7 +127,7 @@ current terms:
 | Open source | Yes (Apache-2.0 / MIT) | No | No | Yes (MIT) |
 | Mac app | Yes | Yes | Yes | No (CLI) |
 | Kubernetes | Yes (k3s) | Yes | Yes | Yes (k3s) |
-| x86 (amd64) images | **No** | Yes | Yes | Yes |
+| x86 (amd64) images | Emulated (QEMU, slower) | Yes (Rosetta) | Yes (Rosetta) | Yes |
 | Linux machines (not containers) | No | Yes | No | Via Lima |
 
 ## Features
@@ -143,7 +143,9 @@ A native SwiftUI app (`make app`):
 
 * containers grouped by compose project, with live logs, stats, info, and a
   terminal into the container (no docker CLI needed);
-* images and volumes;
+* images and volumes: pull an image (arm64, or amd64 under emulation) with
+  progress, or build one from a folder with a Dockerfile (`docker build` runs
+  in Terminal);
 * an engine page with the memory Activity Monitor shows, memory handed back
   to macOS, and the resource limits;
 * a menu bar item with the engine state and running containers;
@@ -181,7 +183,8 @@ cove k8s off       # stops it and removes its containers; the cluster is kept
 
 * Pods can use images you built with `docker build`, with no registry. Use
   `imagePullPolicy: IfNotPresent` or `Never`.
-* The API server is on `127.0.0.1:6443`. LoadBalancer services are published
+* The API server is on `127.0.0.1:6443`, or on a free port from 16443 if
+  something else has 6443; the kubeconfig says which. LoadBalancer services are published
   on the Mac like `docker run -p` ports, on all network interfaces.
 * Cove adds a `cove` context to `~/.kube/config` and keeps your old file as
   `~/.kube/config.before-cove`. Your current context changes only if you had
@@ -277,7 +280,12 @@ macOS                                         Linux guest (7.3.9, built-in only)
     (`crates/vmm/examples/memprobe.rs`).
 * **Networking without a NIC.** Container TCP and DNS are proxied over vsock,
   and macOS makes the outbound connections. That makes it VPN-friendly, and
-  `host.docker.internal` works. Published ports follow Docker's event stream.
+  `host.docker.internal` works. UDP and ping reach a TUN device that the guest
+  agent reads; each flow is relayed to a macOS socket and closed when idle.
+  Published TCP and UDP ports follow Docker's event stream.
+* **File change events.** The Mac watches the folders running containers
+  bind-mount (FSEvents, leaving out Cove's own writes) and the guest turns
+  each change into an inotify event, without touching the Mac file.
 * **File sharing.** virtio-fs addresses macOS files through volfs
   (`/.vol/<dev>/<ino>`), so there are no path tables and renames are free. It
   uses FUSE no-open mode with a bounded per-inode fd cache, zero-copy
@@ -286,25 +294,26 @@ macOS                                         Linux guest (7.3.9, built-in only)
 
 ## Limitations
 
-* **x86 (amd64) images don't run.** Rosetta for Linux only works with
-  Virtualization.framework VMs, and Cove has its own VMM. qemu-user emulation
-  is the planned (slow) fallback.
-* **Networking is TCP plus DNS, IPv4 only.** No ICMP (`ping` fails), no UDP
-  other than DNS (outbound or `-p …/udp`), and no IPv6 destinations.
+* **x86 (amd64) images run under emulation.** Rosetta for Linux only works with
+  Virtualization.framework VMs, and Cove has its own VMM, so amd64 programs
+  run through QEMU user-mode emulation. CPU-heavy work is about 20 times
+  slower than native (a Python loop and SHA-256: 3.4 s against 0.16 s), and
+  some programs crash (SQL Server does). Use arm64 images where they exist.
+* **No IPv6 destinations.** TCP, UDP, DNS and ping work over IPv4. macOS
+  limits a UDP datagram the Mac sends to 9216 bytes, so larger ones are lost.
 * **Bind-mount ownership is synthetic.** Files appear owned by the most recent
   non-root user that touched the mount (or root). `chown` does nothing; macOS
   still enforces access as your user. Two different non-root users writing at
   the same moment can see brief permission errors.
-* **No inotify for edits made on the Mac.** Containers see changes within
-  about 1 s, but file watchers inside containers need polling mode.
+* **File watchers see edits made on the Mac as modify events only.** A file
+  created on the Mac shows up as a modify event for it, and a deleted one as a
+  change to its folder, not as create or delete events.
 * Many small files over bind mounts are slower than OrbStack (see above).
 * macOS 15 or later (for the in-kernel interrupt controller).
-* The app can't pull or build images yet, and there are no local domains or
-  HTTPS.
+* No local domains or HTTPS for containers. The app pulls public images;
+  private ones need `docker login` and `docker pull`.
 * Kubernetes pod and service IPs aren't reachable from the Mac (use
-  LoadBalancer services or `kubectl port-forward`), and port 6443 must be free.
-* vsock receive isn't round-robin yet, so one very busy connection can delay
-  others.
+  LoadBalancer services or `kubectl port-forward`).
 
 ## Development
 

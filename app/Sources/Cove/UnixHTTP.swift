@@ -83,7 +83,7 @@ final class UnixHTTP: @unchecked Sendable {
     /// GET a streaming endpoint; `onData` gets decoded body bytes on a
     /// background thread, `onEnd` is called once when the stream ends.
     @discardableResult
-    func stream(_ path: String, onData: @escaping @Sendable (Data) -> Void, onEnd: @escaping @Sendable (Error?) -> Void) -> Stream {
+    func stream(_ path: String, method: String = "GET", onData: @escaping @Sendable (Data) -> Void, onEnd: @escaping @Sendable (Error?) -> Void) -> Stream {
         let handle = Stream()
         let t = Thread {
             var endError: Error?
@@ -97,7 +97,7 @@ final class UnixHTTP: @unchecked Sendable {
                 // streams stay open indefinitely: no receive timeout
                 var tv = timeval(tv_sec: 0, tv_usec: 0)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-                try self.send(fd, method: "GET", path: path, body: nil)
+                try self.send(fd, method: method, path: path, body: nil)
                 var reader = Reader(fd: fd)
                 let (status, headers) = try reader.readHead()
                 if status >= 300 {

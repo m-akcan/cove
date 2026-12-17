@@ -1,10 +1,11 @@
 //! Guest networking without a virtual NIC.
 //!
-//! The guest has only a dummy `eth0` with a default route. nftables
+//! The guest has only a TUN `eth0` with a default route. nftables
 //! redirects every outbound TCP connection (from the VM and from containers)
 //! to this agent, which tunnels it over vsock to the host, where a normal
 //! macOS socket dials the destination. DNS (UDP/53) is forwarded the same way
-//! and resolved by macOS itself, so VPNs and split DNS just work.
+//! and resolved by macOS itself, so VPNs and split DNS just work. Other UDP
+//! and ping go out through the TUN to the agent and on to the Mac (tun.rs).
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
@@ -22,15 +23,27 @@ pub const HOST_PORT_DNS: u32 = 3;
 
 pub fn setup() {
     sys::run("/sbin/ip", &["link", "set", "lo", "up"]);
-    sys::run("/sbin/ip", &["link", "add", "eth0", "type", "dummy"]);
+    // a TUN rather than a dummy device: UDP and ping that reach it are
+    // relayed to the Mac (see tun.rs); TCP and DNS are redirected before
+    let tun = match crate::tun::create("eth0") {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log(&format!("tun: {e}; UDP and ping won't work"));
+            sys::run("/sbin/ip", &["link", "add", "eth0", "type", "dummy"]);
+            None
+        }
+    };
     sys::run("/sbin/ip", &["addr", "add", ADDR, "dev", "eth0"]);
-    sys::run("/sbin/ip", &["link", "set", "eth0", "up"]);
+    sys::run("/sbin/ip", &["link", "set", "eth0", "mtu", &crate::tun::mtu().to_string(), "up"]);
     sys::run("/sbin/ip", &["route", "add", "default", "via", GW, "dev", "eth0"]);
     apply_rules(false);
     sys::write_file("/etc/resolv.conf", &format!("nameserver {GW}\noptions ndots:0 timeout:5 attempts:2\n"));
 
     std::thread::spawn(tcp_proxy);
     std::thread::spawn(dns_proxy);
+    if let Some(t) = tun {
+        std::thread::spawn(move || crate::tun::run(t));
+    }
 }
 
 /// Kubernetes pod and service ranges (k3s defaults). While Kubernetes runs
@@ -138,6 +151,10 @@ pub fn forward_listener() {
     while let Ok(mut c) = l.accept() {
         std::thread::spawn(move || {
             let Ok(line) = sys::read_line(&mut c, 256) else { return };
+            // "udp 127.0.0.1:5353": a published UDP port, one client
+            if let Some(addr) = line.strip_prefix("udp ") {
+                return udp_forward(c, addr.trim());
+            }
             // "tcp 127.0.0.1:8080"
             let Some(addr) = line.strip_prefix("tcp ") else { return };
             match std::net::TcpStream::connect(addr.trim()) {
@@ -149,4 +166,45 @@ pub fn forward_listener() {
             }
         });
     }
+}
+
+/// Datagrams framed as `[u16 length][payload]` on `c`, to and from `addr`.
+/// Ends when the Mac closes the stream (it tracks idleness).
+fn udp_forward(mut c: std::fs::File, addr: &str) {
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
+    if sock.connect(addr).is_err() {
+        return;
+    }
+    let Ok(mut out) = c.try_clone() else { return };
+    let Ok(reply) = sock.try_clone() else { return };
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done2 = done.clone();
+    // replies: until the socket is shut down below (Builder: PID 1 aborts
+    // on a panic, so a failed spawn just ends this client)
+    let t = std::thread::Builder::new().spawn(move || {
+        let mut buf = vec![0u8; 65536];
+        while let Ok(n) = reply.recv(&mut buf) {
+            if done2.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let mut f = (n as u16).to_be_bytes().to_vec();
+            f.extend_from_slice(&buf[..n]);
+            if out.write_all(&f).is_err() {
+                break;
+            }
+        }
+    });
+    let Ok(t) = t else { return };
+    let mut len = [0u8; 2];
+    let mut buf = vec![0u8; 65536];
+    while c.read_exact(&mut len).is_ok() {
+        let n = u16::from_be_bytes(len) as usize;
+        if c.read_exact(&mut buf[..n]).is_err() {
+            break;
+        }
+        let _ = sock.send(&buf[..n]);
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    unsafe { libc::shutdown(sock.as_raw_fd(), libc::SHUT_RDWR) };
+    let _ = t.join();
 }

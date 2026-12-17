@@ -1,0 +1,16 @@
+Cove's Linux VM (Contents/Resources/Image and rootfs.erofs)
+
+The VM runs third-party free software under its own licenses.
+
+The kernel is Linux (GPL-2.0, https://kernel.org), built from the
+kernel.org release with the patch and config in guest/kernel of the Cove
+repository: https://github.com/m-akcan/cove
+
+Everything else, apart from Cove's own agent, is installed unmodified from
+Alpine Linux packages (see guest/rootfs/build.sh), including Docker Engine,
+containerd, BusyBox and QEMU user-mode emulation. Their source code and
+license texts are available from Alpine Linux:
+https://gitlab.alpinelinux.org/alpine/aports and https://dl-cdn.alpinelinux.org/alpine/
+
+The packages, with version, source package and license:
+

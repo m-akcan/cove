@@ -4,6 +4,8 @@ struct ImagesScreen: View {
     @EnvironmentObject var model: AppModel
     @ViewState private var selection = Set<ImageSummary.ID>()
     @ViewState private var filter = ""
+    @ViewState private var pulling = false
+    @ViewState private var building = false
 
     var body: some View {
         let shown = filter.isEmpty ? model.images : model.images.filter { $0.tag.localizedCaseInsensitiveContains(filter) }
@@ -36,7 +38,17 @@ struct ImagesScreen: View {
             }
         }
         .searchable(text: $filter, placement: .toolbar, prompt: "Filter images")
+        .sheet(isPresented: $pulling) { PullSheet() }
+        .sheet(isPresented: $building) { BuildSheet() }
         .toolbar {
+            ToolbarItem {
+                Button { pulling = true } label: { Label("Pull", systemImage: "arrow.down.circle") }
+                    .help("Pull an image from a registry")
+            }
+            ToolbarItem {
+                Button { building = true } label: { Label("Build", systemImage: "hammer") }
+                    .help("Build an image from a folder with a Dockerfile")
+            }
             ToolbarItem {
                 Button {
                     let ids = selection

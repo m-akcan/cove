@@ -19,12 +19,14 @@ use vmm::virtio::rng::Rng;
 use vmm::virtio::vsock::{Vsock, VsockBackend, VsockHandle};
 use vmm::{Vm, VmConfig};
 
-use crate::{dns, k8s, paths};
+use crate::{dns, k8s, paths, relay, watch};
 
 const GUEST_CID: u64 = 3;
 const PORT_CONTROL: u32 = 1;
 const PORT_TCP: u32 = 2;
 const PORT_DNS: u32 = 3;
+const PORT_UDP: u32 = 4;
+const PORT_ICMP: u32 = 5;
 const GUEST_PORT_DOCKER: u32 = 2375;
 const GUEST_PORT_FORWARD: u32 = 2376;
 
@@ -46,6 +48,8 @@ struct Status {
     k8s: String,
     k8s_error: Option<String>,
     k8s_note: Option<String>,
+    /// Mac port for the Kubernetes API: 6443, or a free one if that is taken
+    k8s_api_port: Option<u16>,
 }
 
 struct Shared {
@@ -96,6 +100,25 @@ fn unix_ns() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
 }
 
+static WATCHER: std::sync::OnceLock<watch::Watcher> = std::sync::OnceLock::new();
+
+/// A huge batch (a checkout, an npm install) becomes its folders: watchers
+/// rescan a folder whose entry changed, and thousands of single nudges
+/// would cost more than they help.
+fn coarsen(mut paths: Vec<String>) -> Vec<String> {
+    const MAX: usize = 512;
+    paths.sort();
+    paths.dedup();
+    if paths.len() <= MAX {
+        return paths;
+    }
+    let mut dirs: Vec<String> = paths.iter().filter_map(|p| p.rsplit_once('/').map(|(d, _)| d.to_string())).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.truncate(MAX);
+    dirs
+}
+
 /// Answers the guest's connections to host vsock ports.
 struct Backend {
     shared: Arc<Shared>,
@@ -103,7 +126,7 @@ struct Backend {
 
 impl VsockBackend for Backend {
     fn wants_header(&self, port: u32) -> bool {
-        port == PORT_TCP
+        matches!(port, PORT_TCP | PORT_UDP | PORT_ICMP)
     }
 
     fn connect(&self, port: u32, header: Option<String>) -> io::Result<OwnedFd> {
@@ -131,6 +154,14 @@ impl VsockBackend for Backend {
                 let _ = s.set_nodelay(true);
                 self.shared.tcp_conns.fetch_add(1, Ordering::Relaxed);
                 Ok(s.into())
+            }
+            PORT_UDP => {
+                let h = header.unwrap_or_default();
+                relay::udp(h.strip_prefix("udp ").ok_or_else(|| io::Error::other("bad header"))?)
+            }
+            PORT_ICMP => {
+                let h = header.unwrap_or_default();
+                relay::icmp(h.strip_prefix("icmp ").ok_or_else(|| io::Error::other("bad header"))?)
             }
             _ => Err(io::Error::new(io::ErrorKind::ConnectionRefused, "no such service")),
         }
@@ -172,10 +203,28 @@ fn control_loop(shared: Arc<Shared>, s: UnixStream) {
                     let yaml = msg["kubeconfig"].as_str().unwrap_or_default().to_string();
                     let shared = shared.clone();
                     std::thread::spawn(move || {
+                        // the API's listener on the Mac is set up when the guest
+                        // reports its ports, normally well before the node is ready
+                        let mut port = None;
+                        for _ in 0..100 {
+                            port = shared.status.lock().unwrap().k8s_api_port;
+                            if port.is_some() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        let yaml = k8s::with_api_port(&yaml, port.unwrap_or(k8s::API_PORT));
                         let note = k8s::install_kubeconfig(&yaml).unwrap_or_else(|e| format!("kubeconfig: {e}"));
                         log::info!("kubernetes: {note}");
                         shared.status.lock().unwrap().k8s_note = Some(note);
                     });
+                }
+            }
+            Some("binds") => {
+                // Mac folders bind-mounted into running containers
+                let paths = msg["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+                if let Some(w) = WATCHER.get() {
+                    w.set(paths);
                 }
             }
             Some("ports") => {
@@ -210,6 +259,9 @@ fn k8s_on(shared: Arc<Shared>) {
             }
             st.k8s = if k8s::cached() { "starting" } else { "downloading" }.into();
             st.k8s_error = None;
+            // `cove k8s on` waits for this note; one from an earlier run
+            // would let it return before the new kubeconfig is written
+            st.k8s_note = None;
         }
         match k8s::binary() {
             Ok(_) if !k8s::wanted() => shared.status.lock().unwrap().k8s = "off".into(),
@@ -232,6 +284,8 @@ fn k8s_on(shared: Arc<Shared>) {
 fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
     let kq = shared.ports_kq.clone();
     let mut active: HashMap<(String, u16, String), Vec<TcpListener>> = HashMap::new();
+    let mut udp_active: HashMap<(String, u16, String), Vec<relay::UdpForward>> = HashMap::new();
+    const UDP_TAG: usize = 1 << 41;
     let mut evs = [empty_event(); 32];
     let mut last = BTreeSet::new();
     loop {
@@ -243,29 +297,58 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
                     for l in ls.iter() {
                         kq.delete_fd(l.as_raw_fd());
                     }
+                    if k.0 == "127.0.0.1" && k.1 == k8s::API_PORT {
+                        shared.status.lock().unwrap().k8s_api_port = None;
+                    }
                     log::info!("port forward removed: {}:{}", k.0, k.1);
                 }
                 keep
             });
-            for k in want.iter() {
-                if active.contains_key(k) || k.2 != "tcp" {
-                    continue;
+            udp_active.retain(|k, fs| {
+                let keep = want.contains(k);
+                if !keep {
+                    for f in fs.iter() {
+                        kq.delete_fd(f.fd());
+                    }
+                    log::info!("port forward removed: {}:{}/udp", k.0, k.1);
                 }
+                keep
+            });
+            for k in want.iter() {
                 let binds: Vec<String> = if k.0 == "127.0.0.1" {
                     vec![format!("127.0.0.1:{}", k.1), format!("[::1]:{}", k.1)]
                 } else {
                     vec![format!("0.0.0.0:{}", k.1), format!("[::]:{}", k.1)]
                 };
-                let mut ls = Vec::new();
-                for b in binds {
-                    match TcpListener::bind(b.as_str()) {
-                        Ok(l) => {
-                            let _ = l.set_nonblocking(true);
-                            let _ = kq.add_read(l.as_raw_fd(), l.as_raw_fd() as usize | (1 << 40));
-                            ls.push(l);
-                        }
-                        Err(e) => log::warn!("port forward {b}: {e}"),
+                if k.2 == "udp" && !udp_active.contains_key(k) {
+                    let fs: Vec<relay::UdpForward> = binds
+                        .iter()
+                        .filter_map(|b| relay::UdpForward::bind(b, k.1).map_err(|e| log::warn!("port forward {b}/udp: {e}")).ok())
+                        .collect();
+                    for f in &fs {
+                        let _ = kq.add_read(f.fd(), f.fd() as usize | UDP_TAG);
                     }
+                    log::info!("port forward added: {}:{}/udp ({} sockets)", k.0, k.1, fs.len());
+                    udp_active.insert(k.clone(), fs);
+                }
+                if active.contains_key(k) || k.2 != "tcp" {
+                    continue;
+                }
+                let is_api = k.0 == "127.0.0.1" && k.1 == k8s::API_PORT;
+                let ls = if is_api {
+                    // something else (another Kubernetes, often) may hold 6443;
+                    // then use a free port and put it in the kubeconfig
+                    let (port, ls) = bind_api_port(k8s::API_PORT);
+                    shared.status.lock().unwrap().k8s_api_port = Some(port);
+                    if port != k8s::API_PORT {
+                        log::info!("port {} is in use; the Kubernetes API is on 127.0.0.1:{port}", k8s::API_PORT);
+                    }
+                    ls
+                } else {
+                    binds.iter().filter_map(|b| bind_listener(b)).collect()
+                };
+                for l in &ls {
+                    let _ = kq.add_read(l.as_raw_fd(), l.as_raw_fd() as usize | (1 << 40));
                 }
                 log::info!("port forward added: {}:{} ({} listeners)", k.0, k.1, ls.len());
                 active.insert(k.clone(), ls);
@@ -275,6 +358,13 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
         let n = kq.wait(&mut evs, None).unwrap_or(0);
         for ev in &evs[..n] {
             let ud = ev.udata as usize;
+            if ud & UDP_TAG != 0 {
+                let fd = (ud & !UDP_TAG) as i32;
+                for f in udp_active.values_mut().flatten().filter(|f| f.fd() == fd) {
+                    f.on_readable(&|s, header| vsock.connect_to_guest(GUEST_PORT_FORWARD, s, header));
+                }
+                continue;
+            }
             if ud & (1 << 40) == 0 {
                 continue;
             }
@@ -290,6 +380,41 @@ fn port_forwarder(shared: Arc<Shared>, vsock: VsockHandle) {
             }
         }
     }
+}
+
+fn bind_listener(addr: &str) -> Option<TcpListener> {
+    match TcpListener::bind(addr) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            Some(l)
+        }
+        Err(e) => {
+            log::warn!("port forward {addr}: {e}");
+            None
+        }
+    }
+}
+
+/// Listeners on 127.0.0.1 and ::1 for the Kubernetes API: `want` if both
+/// are free, otherwise the first port from 16443 that is.
+fn bind_api_port(want: u16) -> (u16, Vec<TcpListener>) {
+    for port in std::iter::once(want).chain(16443..16543) {
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", port)) else { continue };
+        let v6 = TcpListener::bind(("::1", port));
+        if let Err(e) = &v6 {
+            // no IPv6 loopback at all is fine; a taken one is not
+            if e.kind() == io::ErrorKind::AddrInUse {
+                continue;
+            }
+        }
+        let ls: Vec<TcpListener> = std::iter::once(v4).chain(v6.ok()).collect();
+        for l in &ls {
+            let _ = l.set_nonblocking(true);
+        }
+        return (port, ls);
+    }
+    log::warn!("no free port for the Kubernetes API");
+    (want, Vec::new())
 }
 
 fn exec_sock_listener(vsock: VsockHandle) -> io::Result<()> {
@@ -531,6 +656,15 @@ pub fn run(opts: Options, foreground: bool) -> io::Result<()> {
         },
         resident: Mutex::new(None),
     });
+    {
+        // file events for bind mounts: changed paths go to the agent
+        let weak = Arc::downgrade(&shared);
+        let _ = WATCHER.set(watch::Watcher::new(move |paths| {
+            if let Some(shared) = weak.upgrade() {
+                shared.send(json!({"t": "changed", "paths": coarsen(paths)}));
+            }
+        }));
+    }
 
     let console: Box<dyn Write + Send> = if foreground {
         Box::new(io::stdout())

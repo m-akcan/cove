@@ -170,9 +170,11 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
         <p>One process on the Mac runs the whole VM. The Linux guest is a minimal kernel with a
           read-only root filesystem, and Docker is answering in about 0.3 s.</p>
         <ul>
-          <li>Compose, bind mounts, volumes and published ports work as usual.</li>
-          <li><code>host.docker.internal</code> works, and traffic goes out through macOS, so VPNs
-            just work.</li>
+          <li>Compose, bind mounts, volumes and published TCP and UDP ports work as usual.</li>
+          <li><code>host.docker.internal</code>, UDP and <code>ping</code> work, and traffic goes
+            out through macOS, so VPNs just work.</li>
+          <li>File watchers in containers see the edits you save on the Mac.</li>
+          <li>Images built only for x86 (amd64) run too, under emulation.</li>
           <li>Your docker context is never changed behind your back.</li>
         </ul>
       </div>
@@ -183,7 +185,8 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
       <div>
         <h3>A Mac app that doesn't sit on your CPU</h3>
         <p>Containers grouped by compose project, live logs and stats, a terminal into any
-          container, images, volumes, and a menu bar item.</p>
+          container, images and volumes, and a menu bar item. Pull an image or build one from a
+          folder without leaving the app.</p>
         <ul>
           <li>Follows Docker's event stream instead of polling.</li>
           <li>Measured at 0.00 s of CPU per minute in the background, 37–52 MB of memory.</li>
@@ -280,7 +283,7 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
           <tr><td>Open source</td><td class="us win">Yes</td><td class="no">No</td><td class="no">No</td><td class="win">Yes</td></tr>
           <tr><td>Mac app</td><td class="us">Yes</td><td>Yes</td><td>Yes</td><td class="no">No (CLI)</td></tr>
           <tr><td>Kubernetes</td><td class="us">Yes (k3s)</td><td>Yes</td><td>Yes</td><td>Yes (k3s)</td></tr>
-          <tr><td>x86 (amd64) images</td><td class="us no">No</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+          <tr><td>x86 (amd64) images</td><td class="us">Emulated (slower)</td><td>Yes (Rosetta)</td><td>Yes (Rosetta)</td><td>Yes</td></tr>
           <tr><td>Linux machines</td><td class="us no">No</td><td>Yes</td><td class="no">No</td><td>Via Lima</td></tr>
         </tbody>
       </table>
@@ -327,18 +330,18 @@ open dist/Cove.app</code></pre>
     <h2>What it doesn't do (yet)</h2>
     <p class="sub">Cove is young. These are the gaps you're most likely to hit.</p>
     <ul class="limits">
-      <li><b>No x86 (amd64) images.</b> Rosetta only works with Apple's Virtualization
-        framework, and Cove has its own hypervisor.</li>
-      <li><b>TCP and DNS only, IPv4 only.</b> No <code>ping</code>, no other UDP, no IPv6
-        destinations.</li>
+      <li><b>x86 (amd64) images are emulated.</b> Rosetta only works with Apple's
+        Virtualization framework, so they run through QEMU: CPU-heavy work is about 20 times
+        slower, and some programs crash (SQL Server does).</li>
+      <li><b>IPv4 only.</b> TCP, UDP, DNS and <code>ping</code> work; IPv6 destinations
+        don't.</li>
       <li><b>Synthetic bind-mount ownership.</b> <code>chown</code> does nothing; macOS still
         enforces access as you.</li>
-      <li><b>No inotify for edits on the Mac.</b> File watchers in containers need polling
-        mode.</li>
+      <li><b>Edits on the Mac reach file watchers as modify events.</b> New files show up as a
+        modify, deleted ones as a change to their folder.</li>
       <li><b>Small files over bind mounts</b> are slower than OrbStack.</li>
       <li><b>macOS 15 or later</b>, Apple silicon only.</li>
-      <li><b>The app can't pull or build images yet</b>, and there are no local domains or
-        HTTPS.</li>
+      <li><b>No local domains or HTTPS</b> for containers.</li>
       <li><b>Kubernetes pod IPs</b> aren't reachable from the Mac; use LoadBalancer services or
         <code>kubectl port-forward</code>.</li>
     </ul>

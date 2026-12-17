@@ -27,6 +27,10 @@ const ROOT_ID: u64 = 1;
 
 const ENTRY_TIMEOUT_S: u64 = 1;
 const ATTR_TIMEOUT_S: u64 = 1;
+/// mtime (seconds, nanoseconds) the guest agent sets to say "this file
+/// changed on the Mac"; setattr never applies it. Chosen so nothing sets it
+/// for real (reproducible builds use exactly 1.000000000 or 0).
+pub const NUDGE_MTIME: (u64, u32) = (1, 777_777_777);
 const MAX_WRITE: u32 = 1 << 20;
 const MAX_PAGES: u16 = 256;
 const FOPEN_KEEP_CACHE: u32 = 1 << 1;
@@ -818,6 +822,19 @@ impl FsShare {
         let valid = u32_at(b, 0);
         let fh = u64_at(b, 8);
         let p = self.node_path(nodeid)?;
+        // The agent's nudge for a file changed on the Mac: never applied, so
+        // the Mac file is untouched; the reply's fresh attributes plus the
+        // guest's own IN_MODIFY are the point.
+        const FATTR_MTIME: u32 = 32;
+        const IGNORABLE: u32 = 512 | 1024; // LOCKOWNER, CTIME
+        if valid & FATTR_MTIME != 0
+            && valid & !(FATTR_MTIME | IGNORABLE) == 0
+            && u64_at(b, 40) == NUDGE_MTIME.0
+            && u32_at(b, 60) == NUDGE_MTIME.1
+        {
+            let st = lstat(&p).map_err(|e| to_linux(&e))?;
+            return Ok(attr_out(&st));
+        }
         let c = cpath(&p)?;
         if valid & 1 != 0 {
             sys(unsafe { libc::chmod(c.as_ptr(), (u32_at(b, 68) & 0o7777) as libc::mode_t) })?;
