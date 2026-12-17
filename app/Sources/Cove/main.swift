@@ -59,6 +59,16 @@ enum Snapshotter {
         model.section = .containers
         model.selectedContainer = model.containers.first { $0.name == "quirky_hopper" }?.id
         shoot("containers-stopped", size: size, RootView(), model: model, dir: dir, dark: dark)
+        // the awkward rows: two ports, digest image + unhealthy, failed exit, healthy
+        for name in ["billing-store-1", "billing-worker", "billing-ledger", "shop-db-1"] {
+            model.selectedContainer = model.containers.first { $0.name == name }?.id
+            shoot("containers-\(name)", size: size, RootView(), model: model, dir: dir, dark: dark)
+        }
+        shoot("containers-narrow", size: NSSize(width: 980, height: 600), RootView(), model: model, dir: dir, dark: dark)
+        model.selectedContainer = model.containers.first { $0.name == "billing-ledger" }?.id
+        model.detailTab = .terminal
+        shoot("containers-terminal-stopped", size: size, RootView(), model: model, dir: dir, dark: dark)
+        model.detailTab = .logs
         model.engine = .stopped
         shoot("engine-off", size: size, RootView(), model: model, dir: dir, dark: dark)
         model.loadFixtures()
@@ -82,6 +92,14 @@ enum Snapshotter {
             // focused-window look: accent-coloured selection
             NSApp.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
+            wait(0.3)
+            // and the container list focused, as after clicking a row
+            func table(in v: NSView) -> NSTableView? {
+                if let t = v as? NSTableView, t.numberOfRows > 0, t.selectedRow >= 0 { return t }
+                for sub in v.subviews { if let t = table(in: sub) { return t } }
+                return nil
+            }
+            if let t = table(in: host) { win.makeFirstResponder(t) }
         } else {
             win.orderFront(nil)
         }

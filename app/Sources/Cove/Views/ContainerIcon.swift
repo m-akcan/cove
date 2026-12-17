@@ -226,7 +226,8 @@ extension Container {
 }
 
 extension ImageSummary {
-    @MainActor var art: IconArt { IconCatalog.art(image: repoTags?.first ?? id) }
+    /// `tag` skips `<none>:<none>`; a dangling image gets the untagged tile
+    @MainActor var art: IconArt { IconCatalog.art(image: tag.hasPrefix("<") ? id : tag) }
 }
 
 /// A container's tile, with its state as a dot on the corner.
@@ -273,6 +274,8 @@ struct ContainerIcon: View {
 /// The health check result as a small capsule.
 struct HealthBadge: View {
     let health: String
+    /// filled, white text: readable on a selected row too
+    var solid = false
 
     var body: some View {
         let (symbol, color): (String, Color) = switch health {
@@ -287,8 +290,8 @@ struct HealthBadge: View {
         .font(.system(size: 10, weight: .semibold))
         .padding(.horizontal, 5)
         .padding(.vertical, 1)
-        .background(color.opacity(0.14), in: Capsule())
-        .foregroundStyle(color)
+        .background(solid ? color.opacity(0.9) : color.opacity(0.14), in: Capsule())
+        .foregroundStyle(solid ? .white : color)
         .help("Health check: \(health)")
     }
 }

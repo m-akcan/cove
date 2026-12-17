@@ -153,15 +153,13 @@ struct ContainerDetail: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
-                    HStack(spacing: 6) {
-                        StatusPill(container: container)
-                        if let h = container.health { HealthBadge(health: h).fixedSize() }
-                        Text(container.image)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                            .help(container.image)
+                    // the image beside the pills, or under them when it won't fit
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { pills; imageName.fixedSize() }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) { pills }
+                            imageName
+                        }
                     }
                     .font(.system(size: 12))
                 }
@@ -195,6 +193,22 @@ struct ContainerDetail: View {
                 PortChips(ports: container.publishedPorts).fixedSize()
             }
         }
+    }
+}
+
+extension ContainerDetail {
+    @ViewBuilder var pills: some View {
+        StatusPill(container: container)
+        if let h = container.health { HealthBadge(health: h).fixedSize() }
+    }
+
+    var imageName: some View {
+        Text(container.image)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .help(container.image)
     }
 }
 
