@@ -1,0 +1,157 @@
+Brand logos on container and image tiles
+
+From Simple Icons 16.41.0 (https://simpleicons.org), released under CC0 1.0,
+except where an icon lists its own licence below. Each logo is a trademark of
+its owner and is shown only to identify the software a container runs. Cove is
+not affiliated with or endorsed by any of them.
+
+AdGuard: source https://adguard.com/en/media-materials.html
+Adminer: source https://www.adminer.org
+AlmaLinux: source https://almalinux.org; guidelines https://almalinux.org/p/the-almalinux-os-trademark-usage-policy/
+Alpine Linux: source https://alpinelinux.org
+Apache: source https://www.apache.org/foundation/press/kit; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Airflow: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Cassandra: source https://www.apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Kafka: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Maven: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Pulsar: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Solr: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Apache Superset: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks/
+Apache Tomcat: source https://apache.org/logos; licence Apache-2.0; guidelines https://www.apache.org/foundation/marks
+Arch Linux: source https://www.archlinux.org/art; guidelines https://wiki.archlinux.org/index.php/DeveloperWiki:TrademarkPolicy#Logo_Usage_Guidelines
+Argo: source https://github.com/cncf/artwork/blob/c2e619cdf85e8bac090ceca7c0834c5cfedf9426/projects/argo/icon/black/argo-icon-black.svg
+Authelia: source https://github.com/authelia/authelia/blob/8316cd4eb7a6f0778c8f480c61ad76a88416fc3a/docs/static/images/branding/logo.svg; licence Apache-2.0; guidelines https://www.authelia.com/reference/guides/branding
+Authentik: source https://github.com/goauthentik/authentik/blob/2c64f72ebc57dad9789c1fb799dd7cd39003d043/web/icons/icon.svg
+Bitwarden: source https://bitwarden.com/brand; guidelines https://bitwarden.com/brand
+BookStack: source https://www.bookstackapp.com
+Bun: source https://bun.sh/press-kit
+Caddy: source https://caddyserver.com
+Celery: source https://github.com/celery/celery/blob/4d77ddddb10797011dc10dd2e4e1e7a7467b8431/docs/images/favicon.ico
+CentOS: source https://wiki.centos.org/ArtWork/Brand/Logo
+Ceph: source https://github.com/ceph/ceph/blob/b106a03dcddaee80493825e85bc5e399ab4d8746/src/pybind/mgr/dashboard/frontend/src/assets/Ceph_Logo.svg
+ClickHouse: source https://github.com/ClickHouse/ClickHouse/blob/12bd453a43819176d25ecf247033f6cb1af54beb/website/images/logo-clickhouse.svg
+Cloudflare: source https://www.cloudflare.com/logo/; guidelines https://www.cloudflare.com/trademark/
+Cockroach Labs: source https://www.cockroachlabs.com
+Couchbase: source https://www.couchbase.com
+DBeaver: source https://dbeaver.com
+Debian: source https://www.debian.org/logos; licence CC-BY-SA-3.0; guidelines https://www.debian.org/logos/
+Deno: source https://github.com/denoland/docs/blob/5dee713844c7447f80acd4093caa9d350d80bf36/static/img/logo.svg; licence MIT; guidelines https://deno.com/brand
+Django: source https://www.djangoproject.com/community/logos/
+Docusaurus: source https://github.com/facebook/docusaurus/blob/67c40069d1062b5aae530b696e6f66bf9618a696/website/static/img/docusaurus.svg
+.NET: source https://github.com/dotnet/brand/blob/c7d0f51b8ec59531332d05fb27a5b758a7a3d689/logo/dotnet-logo.svg; licence CC0-1.0; guidelines https://github.com/dotnet/brand/blob/c7d0f51b8ec59531332d05fb27a5b758a7a3d689/dotnet-styleGuide-2024.pdf
+Drone: source https://github.com/drone/brand/tree/f3ba7a1ad3c35abfe9571ea9c3ea93dff9912955
+Drupal: source https://www.drupal.org/about/media-kit/logos
+DuckDB: source https://duckdb.org
+Eclipse Adoptium: source https://www.eclipse.org/org/artwork/; guidelines https://www.eclipse.org/legal/logo_guidelines.php
+Eclipse Mosquitto: source https://github.com/eclipse/mosquitto/blob/75fc908bba90d4bd06e85efc1c4ed77952ec842c/logo/mosquitto-logo-only.svg
+Elasticsearch: source https://www.elastic.co/brand
+Elixir: source https://github.com/elixir-lang/elixir-lang.github.com/tree/031746384ee23b9be19298c92a9699c56cc05845/images/logo; guidelines https://elixir-lang.org/trademarks/
+Emby: source https://emby.media
+Envoy Proxy: source https://d33wubrfki0l68.cloudfront.net/6f16455dae972425b77c7e31642269b375ec250e/3bd11/img/envoy-logo.svg
+Erlang: source https://github.com/erlang/erlide_eclipse/blob/99d1d61fde8e32ef1630ca0e1b05a6822b3d6489/meta/media/erlang-logo.svg
+ESPHome: source https://github.com/esphome/developers.esphome.io/blob/7c0304aa36536c63c93b1f19ba18969f96df0e08/docs/images/logo.svg
+etcd: source https://cncf-branding.netlify.app/projects/etcd/
+FastAPI: source https://github.com/tiangolo/fastapi/blob/ffb4f77a11f83132b521ba0aac6c95792c19e797/docs/en/docs/img/icon-white.svg
+Firebase: source https://firebase.google.com/brand-guidelines; guidelines https://firebase.google.com/brand-guidelines
+Firefox: source https://mozilla.design/firefox/logos-usage/; guidelines https://mozilla.design/firefox/logos-usage/
+Flask: source https://github.com/pallets/flask/blob/85c5d93cbd049c4bd0679c36fd1ddcae8c37b642/docs/_static/flask-icon.svg
+Fluent Bit: source https://github.com/fluent/fluent-bit/blob/cdb35721d06242d66a729656282831ccd1589ca2/snap/fluent-bit.svg
+Fluentd: source https://docs.fluentd.org/quickstart/logo; licence Apache-2.0
+Forgejo: source https://codeberg.org/forgejo/meta/raw/branch/readme/branding/logo/forgejo-monochrome.svg; licence CC-BY-SA-4.0; guidelines https://codeberg.org/forgejo/meta/src/branch/readme/branding/README.md#logo
+Gitea: source https://github.com/go-gitea/gitea/blob/e0c753e770a64cda5e3900aa1da3d7e1f3263c9a/assets/logo.svg
+GitLab: source https://about.gitlab.com/press/press-kit/; guidelines https://about.gitlab.com/handbook/marketing/corporate-marketing/brand-activation/trademark-guidelines/
+Go: source https://blog.golang.org/go-brand; guidelines https://blog.golang.org/go-brand
+Google Chrome: source https://www.google.com/chrome; guidelines https://partnermarketinghub.withgoogle.com/brands/chrome
+Google Cloud: source https://cloud.google.com
+Gradle: source https://gradle.com/brand; guidelines https://gradle.com/brand
+Grafana: source https://grafana.com
+HAProxy: source https://github.com/simple-icons/simple-icons/pull/15025#issuecomment-5835041111
+Helm: source https://helm.sh
+Home Assistant: source https://github.com/home-assistant/assets/blob/0f69676da79c3881e7dfca6d6c0a5739f88273d8/logo/home-assistant-logo.zip; guidelines https://design.home-assistant.io/#brand/logo
+Homepage: source https://github.com/gethomepage/homepage/blob/e56dccc7f17144a53b97a315c2e4f622fa07e58d/public/safari-pinned-tab.svg
+Hugo: source https://gohugo.io
+Immich: source https://github.com/immich-app/immich/blob/25c9b779e4d19bc34551f8b137266a459e0d70e1/design/immich-logo.svg
+InfluxDB: source https://influxdata.github.io/branding/logo/downloads/; guidelines https://influxdata.github.io/branding/logo/usage/
+Jaeger: source https://github.com/cncf/artwork/blob/e7e09686c20db6ddac06e482cf3338b0c8b2e22d/projects/jaeger/icon/black/jaeger-icon-black.svg; guidelines https://github.com/cncf/artwork/blob/e7e09686c20db6ddac06e482cf3338b0c8b2e22d/projects/jaeger/jaeger-logo-guide.pdf
+Jekyll: source https://github.com/jekyll/brand/blob/8302ad3ecf045054a095020729a8d2cc7005faf8/jekyll-logo-black.svg; licence CC-BY-4.0; guidelines https://github.com/jekyll/brand
+Jellyfin: source https://jellyfin.org/docs/general/contributing/branding.html; guidelines https://jellyfin.org/docs/general/contributing/branding.html
+Jenkins: source https://get.jenkins.io/art/; licence CC-BY-SA-3.0; guidelines https://www.jenkins.io/press/
+JFrog: source https://jfrog.com/brand-guidelines; guidelines https://jfrog.com/brand-guidelines
+Jupyter: source https://github.com/jupyter/design/blob/80716ee75dd7b2a6ec6abcd89922d020483589b1/logos/Logo%20Mark/logomark-whitebody-whitemoons/logomark-whitebody-whitemoons.svg; guidelines https://github.com/jupyter/design
+K3s: source https://k3s.io
+Kibana: source https://www.elastic.co/brand
+Kong: source https://konghq.com/brand-assets/; guidelines https://konghq.com/brand/
+Kubernetes: source https://github.com/kubernetes/kubernetes/tree/cac53883f4714452f3084a22e4be20d042a9df33/logo
+Laravel: source https://github.com/laravel/art/tree/5a8325b064634b900f25dbb6f1cafd888b2d2211
+Logstash: source https://www.elastic.co/brand; guidelines https://www.elastic.co/brand
+MariaDB: source https://mariadb.com/about-us/logos/; guidelines https://mariadb.com/about-us/logos/
+Material for MkDocs: source https://github.com/squidfunk/mkdocs-material/blob/9ff75d11838cc01615697884c0eb9eb55f4652ad/src/templates/.icons/logo-monochrome.svg
+Meilisearch: source https://www.meilisearch.com
+Metabase: source https://www.metabase.com
+Milvus: source https://github.com/milvus-io/artwork/blob/e30bffa2b0632b0d4cefcdd4e1a2c09fee5b0d28/icon/black/milvus-icon-black.svg
+MinIO: source https://min.io; guidelines https://min.io/logo
+MongoDB: source https://www.mongodb.com/pressroom
+MQTT: source https://mqtt.org
+MySQL: source https://www.mysql.com/about/legal/logos.html; guidelines https://www.mysql.com/about/legal/logos.html
+n8n: source https://guidelines.n8n.design/logo; guidelines https://guidelines.n8n.design
+NATS.io: source https://github.com/cncf/artwork/blob/88bc5e7a0cc7f3770ba6edddc92e1ab8a6006171/projects/nats/icon/black/nats-icon-black.svg
+Neo4j: source https://neo4j.com/brand/#logo; guidelines https://neo4j.com/brand/#logo
+Neon: source https://neon.com/brand; guidelines https://neon.com/brand
+Netdata: source https://www.netdata.cloud
+Nextcloud: source https://nextcloud.com/press/; guidelines https://nextcloud.com/trademarks/
+NGINX: source https://www.nginx.com/press/; guidelines https://www.nginx.com/press/
+ngrok: source https://ngrok.com
+Node.js: source https://nodejs.org/en/about/branding; guidelines https://nodejs.org/en/about/branding
+Node-RED: source https://nodered.org/about/resources/
+Ollama: source https://github.com/ollama/ollama/issues/2152#issuecomment-1905286922
+OpenJDK: source https://hg.openjdk.java.net/duke/duke/file/ca00f100dafc/vector/Agent.svg; licence BSD-3-Clause
+OpenSearch: source https://opensearch.org/trademark-brand-policy.html; guidelines https://opensearch.org/trademark-brand-policy.html
+openSUSE: source https://github.com/openSUSE/artwork/blob/33e94aa76837c09f03d1712705949b71a246a53b/logos/buttons/button-colour.svg; guidelines https://en.opensuse.org/Portal:Artwork
+OpenTelemetry: source https://cncf-branding.netlify.app/projects/opentelemetry/; licence CC-BY-4.0; guidelines https://cncf-branding.netlify.app/projects/opentelemetry/
+Ory: source https://www.ory.com/brand; guidelines https://www.ory.com/brand
+Outline: source https://www.getoutline.com
+Phoenix Framework: source https://github.com/phoenixframework/phoenix/blob/e9f1975d5aa15bee22bab6a4acae8f543886b17a/installer/templates/phx_assets/logo.svg
+PHP: source https://php.net/download-logos.php; licence CC-BY-SA-4.0
+phpMyAdmin: source https://github.com/phpmyadmin/data/blob/b7d3bdb9bb973beff4726541b87d3a4c8a950b4b/brand/phpMyAdmin-Logo-Symbol.svg
+Pi-hole: source https://docs.pi-hole.net; guidelines https://pi-hole.net/trademark-rules-and-brand-guidelines/
+Plex: source https://brand.plex.tv; guidelines https://brand.plex.tv
+Portainer: source https://www.portainer.io
+PostgreSQL: source https://wiki.postgresql.org/wiki/Logo; guidelines https://www.postgresql.org/about/policies/trademarks/
+Prefect: source https://www.prefect.io
+Prometheus: source https://prometheus.io
+Puppeteer: source https://pptr.dev
+Python: source https://www.python.org/community/logos/; guidelines https://www.python.org/community/logos/
+Qdrant: source https://qdrant.tech/img/brand-resources-logos/qdrant-brandmark-white.svg; guidelines https://qdrant.tech/brand-resources/
+RabbitMQ: source https://www.rabbitmq.com; guidelines https://www.rabbitmq.com/trademark-guidelines.html
+Rancher: source https://rancher.com/brand-guidelines/; guidelines https://rancher.com/brand-guidelines/
+Redash: source https://github.com/getredash/website/blob/c454b523fdaa60218845313904c5498cda7e7b7a/static/assets/images/elements/redash-logo.svg
+Redis: source https://redis.io/brand-guidelines; guidelines https://redis.io/brand-guidelines
+Rocky Linux: source https://github.com/rocky-linux/branding/blob/94e97dd30b87d909cc4f6a6838a2926f77f9ac47/logo/src/icon-black.svg; licence CC-BY-SA-4.0
+Ruby: source https://www.ruby-lang.org/en/about/logo/; licence CC-BY-SA-2.5
+Ruby on Rails: source https://github.com/simple-icons/simple-icons/issues/9619#issuecomment-1735150580; guidelines https://rubyonrails.org/trademarks/
+Rust: source https://www.rust-lang.org; licence CC-BY-SA-4.0; guidelines https://www.rust-lang.org/policies/media-guide
+ScyllaDB: source https://www.scylladb.com/media-kit; guidelines https://www.scylladb.com/media-kit
+Selenium: source https://github.com/SeleniumHQ/heroku-selenium/blob/2f66891ba030d3aa1f36ab1748c52ba4fb4e057d/selenium-green.svg
+Sentry: source https://sentry.io/branding/
+Sonatype: source https://www.sonatype.com/company/press-kit; guidelines https://www.sonatype.com/company/press-kit
+Sphinx: source https://github.com/sphinx-doc/sphinx/blob/ed84d63e6f2c4fd43b97fc43ee8be4156a13af9e/doc/_static/favicon.svg; licence BSD-3-Clause
+Spring: source https://spring.io/trademarks
+Steam: source https://partner.steamgames.com/doc/marketing/branding; guidelines https://partner.steamgames.com/doc/marketing/branding
+Supabase: source https://github.com/supabase/supabase/blob/4031a7549f5d46da7bc79c01d56be4177dc7c114/packages/common/assets/images/supabase-logo-wordmark--light.svg
+SurrealDB: source https://github.com/surrealdb/surrealdb/blob/b5b4601b09b8f1c1334675bbeb4e7408df8dc882/img/logo.svg
+Swagger: source https://swagger.io
+Swift: source https://developer.apple.com/swift/resources/; guidelines https://developer.apple.com/swift/resources/
+Tailscale: source https://tailscale.com/press
+Temporal: source https://github.com/temporalio/temporaldotio/blob/b6b5f3ed1fda818d5d6c07e27ec15d51a61f2267/public/images/icons/temporal-no-text.svg
+Thanos: source https://thanos.io
+Timescale: source https://www.timescale.com
+Traefik Proxy: source https://traefik.io/traefik
+Ubuntu: source https://design.ubuntu.com/resources; guidelines https://design.ubuntu.com/brand
+Uptime Kuma: source https://uptime.kuma.pet
+Vault: source https://www.hashicorp.com/brand; guidelines https://www.hashicorp.com/brand
+Vaultwarden: source https://github.com/dani-garcia/vaultwarden/blob/44e9e1a58ed37bf4b352bb499fd3e97adcd3b26b/resources/vaultwarden-icon.svg
+Verdaccio: source https://verdaccio.org/docs/logo; guidelines https://verdaccio.org/docs/logo
+VictoriaMetrics: source https://github.com/VictoriaMetrics/VictoriaMetrics/blob/24d61bf19374b42ef9839c13c7d35ce8888170e0/docs/assets/images/vm_logo.svg; guidelines https://docs.victoriametrics.com/#victoriametrics-logo
+WireGuard: source https://www.wireguard.com; guidelines https://www.wireguard.com/trademark-policy
+WordPress: source https://wordpress.org/about/logos; guidelines https://wordpressfoundation.org/trademark-policy
+Zigbee2MQTT: source https://github.com/Koenkk/zigbee2mqtt/blob/434981b567122c745c6a5228cd89b74694b15e4c/images/logo_vector.svg

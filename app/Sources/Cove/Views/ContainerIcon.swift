@@ -1,13 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// What a container or image tile shows: an SF Symbol (or a monogram when
-/// nothing matches) on a tinted background. Drawn in code: no bundled
-/// artwork and no third-party logos.
+/// What a container or image tile shows: the project's logo in its brand
+/// colour when there is one (BrandLogos.swift), else an SF Symbol, else a
+/// monogram, on a tinted background.
 struct IconArt: Equatable {
     var symbol: String?
     var monogram: String
     var color: Color
+    /// a Simple Icons slug; wins over `symbol`
+    var logo: String?
+    /// draw the mark dark: the brand colour is too light for white
+    var darkGlyph = false
 }
 
 /// Picks a tile for an image reference such as
@@ -144,13 +148,30 @@ enum IconCatalog {
         // last path component first: `bitnami/postgresql` is postgres, `mssql/server` is SQL Server
         let imageWords = path.reversed().flatMap { comp in [comp] + words(comp) }
         let hintWords = hints.flatMap { [$0.lowercased()] + words($0.lowercased()) }
-        for (words, table) in [(imageWords, specific), (hintWords, specific), (imageWords, roles), (hintWords, roles)] {
-            for w in words { if let e = table[w] { return IconArt(symbol: e.symbol, monogram: "", color: e.color) } }
+        // a project's logo or symbol from the image, then from the hints; role words last
+        for (words, table, logos) in [(imageWords, specific, true), (hintWords, specific, true), (imageWords, roles, false), (hintWords, roles, false)] {
+            for w in words {
+                if logos, let slug = BrandLogos.byWord[w], let icon = BrandLogos.icons[slug] {
+                    return logoArt(slug, hex: icon.hex, symbol: table[w]?.symbol)
+                }
+                if let e = table[w] { return IconArt(symbol: e.symbol, monogram: "", color: e.color) }
+            }
         }
         guard let name = path.last ?? hints.first?.lowercased() else {
             return IconArt(symbol: "square.dashed", monogram: "", color: Color(white: 0.55))  // an untagged image
         }
         return IconArt(symbol: nil, monogram: monogram(name), color: fallbackColor(name))
+    }
+
+    static func logoTile(_ slug: String) -> IconArt {
+        logoArt(slug, hex: BrandLogos.icons[slug]?.hex ?? 0x888888, symbol: nil)
+    }
+
+    private static func logoArt(_ slug: String, hex: UInt32, symbol: String?) -> IconArt {
+        var r = Double(hex >> 16 & 0xFF) / 255, g = Double(hex >> 8 & 0xFF) / 255, b = Double(hex & 0xFF) / 255
+        if r + g + b < 0.12 { (r, g, b) = (0.13, 0.13, 0.15) }  // pure black reads as a hole in dark mode
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return IconArt(symbol: symbol, monogram: "", color: Color(red: r, green: g, blue: b), logo: slug, darkGlyph: luminance > 0.62)
     }
 
     /// `ghcr.io/org/app:1.2@sha256:…` → ["org", "app"]; empty for a bare image ID.
@@ -245,7 +266,15 @@ struct ContainerIcon: View {
                 .fill(art.color.gradient)
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                 .strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
-            if let symbol = art.symbol {
+            if let slug = art.logo, let mark = LogoImages.image(slug) {
+                Image(nsImage: mark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size * 0.56, height: size * 0.56)
+                    .foregroundStyle(art.darkGlyph ? Color.black.opacity(0.78) : .white)
+            } else if let symbol = art.symbol {
                 Image(systemName: symbol)
                     .font(.system(size: size * 0.46, weight: .semibold))
                     .symbolRenderingMode(.monochrome)
@@ -268,6 +297,22 @@ struct ContainerIcon: View {
                     .offset(x: size * 0.12, y: size * 0.12)
             }
         }
+    }
+}
+
+/// Vector NSImages from the logo paths, made once per slug.
+@MainActor
+enum LogoImages {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ slug: String) -> NSImage? {
+        if let i = cache[slug] { return i }
+        guard let path = BrandLogos.icons[slug]?.path else { return nil }
+        let svg = ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="\##(path)"/></svg>"##
+        guard let img = NSImage(data: Data(svg.utf8)) else { return nil }
+        img.isTemplate = true
+        cache[slug] = img
+        return img
     }
 }
 

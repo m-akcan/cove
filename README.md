@@ -340,3 +340,9 @@ switches and the guest kernel's options.
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT](LICENSE-MIT), at your option.
+
+The app shows project logos on container and image tiles, drawn from
+[Simple Icons](https://simpleicons.org) (CC0). Each logo is a trademark of its
+owner and only identifies the software a container runs; Cove isn't affiliated
+with or endorsed by any of them. Sources and per-logo licences are in
+[packaging/licenses/Logos.txt](packaging/licenses/Logos.txt).

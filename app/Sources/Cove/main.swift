@@ -72,6 +72,7 @@ enum Snapshotter {
         model.engine = .stopped
         shoot("engine-off", size: size, RootView(), model: model, dir: dir, dark: dark)
         model.loadFixtures()
+        shoot("logos", size: NSSize(width: 1120, height: 900), LogoSheet(), model: model, dir: dir, dark: dark)
         shoot("menubar", size: NSSize(width: 300, height: 470), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
     static func shoot(_ name: String, size: NSSize, _ view: some View, model: AppModel, dir: URL, dark: Bool, settle: Double = 0.9) {
@@ -192,6 +193,23 @@ enum Snapshotter {
         r.scale = 1
         guard let cg = r.cgImage else { return }
         try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Every bundled logo on its tile, to eyeball after regenerating BrandLogos.swift.
+struct LogoSheet: View {
+    var body: some View {
+        let slugs = BrandLogos.icons.keys.sorted()
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(70), spacing: 4), count: 15), spacing: 6) {
+            ForEach(slugs, id: \.self) { slug in
+                VStack(spacing: 2) {
+                    ContainerIcon(art: IconCatalog.logoTile(slug), size: 32)
+                    Text(slug).font(.system(size: 8)).lineLimit(1).frame(width: 68)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
