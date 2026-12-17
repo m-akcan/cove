@@ -170,9 +170,11 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
         <p>One process on the Mac runs the whole VM. The Linux guest is a minimal kernel with a
           read-only root filesystem, and Docker is answering in about 0.3 s.</p>
         <ul>
-          <li>Compose, bind mounts, volumes and published ports work as usual.</li>
-          <li><code>host.docker.internal</code> works, and traffic goes out through macOS, so VPNs
-            just work.</li>
+          <li>Compose, bind mounts, volumes and published TCP and UDP ports work as usual.</li>
+          <li><code>host.docker.internal</code>, UDP and <code>ping</code> work, and traffic goes
+            out through macOS, so VPNs just work.</li>
+          <li>File watchers in containers see the edits you save on the Mac.</li>
+          <li>Images built only for x86 (amd64) run too, under emulation.</li>
           <li>Your docker context is never changed behind your back.</li>
         </ul>
       </div>
@@ -183,7 +185,8 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
       <div>
         <h3>A Mac app that doesn't sit on your CPU</h3>
         <p>Containers grouped by compose project, live logs and stats, a terminal into any
-          container, images, volumes, and a menu bar item.</p>
+          container, images and volumes, and a menu bar item. Pull an image or build one from a
+          folder without leaving the app.</p>
         <ul>
           <li>Follows Docker's event stream instead of polling.</li>
           <li>Measured at 0.00 s of CPU per minute in the background, 37–52 MB of memory.</li>
