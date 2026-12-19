@@ -75,9 +75,9 @@ one, it says so in the sidebar and the menu bar, and **Install** downloads it,
 checks its SHA-256, and restarts Cove with the new version; containers with a
 restart policy come back with the engine. Under Engine → Updates you can turn
 the check off, or let Cove install updates by itself while no container is
-running. A Homebrew install is left to `brew upgrade cove`. This arrives with
-the first release after 0.2.0; until then, run the install script again to
-update.
+running. A Homebrew install is left to `brew upgrade cove`. This works from
+Cove 0.3.0 on; to get from 0.2.0 or earlier to 0.3.0, run the install script
+again.
 
 ### Homebrew
 

@@ -1,4 +1,6 @@
-Install or update with:
+Already on Cove 0.3.0 or later? Cove shows this update in its sidebar and
+menu bar; click **Install** (or use Engine → Updates → Check Now). Otherwise,
+install or update with:
 
 ```bash
 curl -fsSL https://m-akcan.github.io/cove/install.sh | sh
