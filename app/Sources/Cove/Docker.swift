@@ -81,6 +81,9 @@ struct ImageSummary: Codable, Identifiable, Hashable, Sendable {
         return ""
     }
     var shortID: String { String(id.replacingOccurrences(of: "sha256:", with: "").prefix(12)) }
+    /// Untagged images sort after every named one.
+    var repositorySortKey: String { tag.hasPrefix("<") ? "\u{10FFFF}" : repository }
+    var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(created)) }
 }
 
 struct Volume: Codable, Identifiable, Hashable, Sendable {

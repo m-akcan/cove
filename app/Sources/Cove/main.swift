@@ -47,6 +47,8 @@ enum Snapshotter {
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
+        let missing = IconCatalog.missingSymbols()
+        if !missing.isEmpty { print("missing SF Symbols: \(missing.joined(separator: ", "))") }
         let model = AppModel(fixtures: true)
         model.loadFixtures()
         let size = NSSize(width: 1120, height: 700)
@@ -57,13 +59,28 @@ enum Snapshotter {
         model.section = .containers
         model.selectedContainer = model.containers.first { $0.name == "quirky_hopper" }?.id
         shoot("containers-stopped", size: size, RootView(), model: model, dir: dir, dark: dark)
+        // the awkward rows: two ports, digest image + unhealthy, failed exit, healthy
+        for name in ["billing-store-1", "billing-worker", "billing-ledger", "shop-db-1"] {
+            model.selectedContainer = model.containers.first { $0.name == name }?.id
+            shoot("containers-\(name)", size: size, RootView(), model: model, dir: dir, dark: dark)
+        }
+        shoot("containers-narrow", size: NSSize(width: 980, height: 600), RootView(), model: model, dir: dir, dark: dark)
+        model.selectedContainer = model.containers.first { $0.name == "billing-ledger" }?.id
+        model.detailTab = .terminal
+        shoot("containers-terminal-stopped", size: size, RootView(), model: model, dir: dir, dark: dark)
+        model.detailTab = .logs
         model.engine = .stopped
         shoot("engine-off", size: size, RootView(), model: model, dir: dir, dark: dark)
         model.loadFixtures()
-        shoot("menubar", size: NSSize(width: 300, height: 380), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
+        // the whole settings page, down to Updates
+        model.section = .engine
+        shoot("engine-tall", size: NSSize(width: 1120, height: 1500), RootView(), model: model, dir: dir, dark: dark)
+        model.section = .containers
+        shoot("logos", size: NSSize(width: 1120, height: 900), LogoSheet(), model: model, dir: dir, dark: dark)
+        shoot("menubar", size: NSSize(width: 300, height: 510), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
     static func shoot(_ name: String, size: NSSize, _ view: some View, model: AppModel, dir: URL, dark: Bool, settle: Double = 0.9) {
-        let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor))
+        let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor).environmentObject(model.updater))
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.backgroundColor = .windowBackgroundColor
@@ -76,7 +93,21 @@ enum Snapshotter {
         } else {
             win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         }
-        win.orderFront(nil)
+        if ProcessInfo.processInfo.environment["COVE_SNAP_KEY"] != nil {
+            // focused-window look: accent-coloured selection
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            wait(0.3)
+            // and the container list focused, as after clicking a row
+            func table(in v: NSView) -> NSTableView? {
+                if let t = v as? NSTableView, t.numberOfRows > 0, t.selectedRow >= 0 { return t }
+                for sub in v.subviews { if let t = table(in: sub) { return t } }
+                return nil
+            }
+            if let t = table(in: host) { win.makeFirstResponder(t) }
+        } else {
+            win.orderFront(nil)
+        }
         wait(settle)
         host.layoutSubtreeIfNeeded()
         if ProcessInfo.processInfo.environment["COVE_SNAP_ONSCREEN"] != nil {
@@ -166,6 +197,23 @@ enum Snapshotter {
         r.scale = 1
         guard let cg = r.cgImage else { return }
         try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Every bundled logo on its tile, to eyeball after regenerating BrandLogos.swift.
+struct LogoSheet: View {
+    var body: some View {
+        let slugs = BrandLogos.icons.keys.sorted()
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(70), spacing: 4), count: 15), spacing: 6) {
+            ForEach(slugs, id: \.self) { slug in
+                VStack(spacing: 2) {
+                    ContainerIcon(art: IconCatalog.logoTile(slug), size: 32)
+                    Text(slug).font(.system(size: 8)).lineLimit(1).frame(width: 68)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 

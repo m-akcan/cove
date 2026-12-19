@@ -39,6 +39,8 @@ install -m 0644 .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/Lice
 # the VM's packages and licenses (packages.txt comes from `make rootfs`)
 [ -f "$ROOT/guest/out/packages.txt" ] || { echo "guest/out/packages.txt is missing: run make rootfs" >&2; exit 1; }
 cat "$ROOT/packaging/licenses/Guest.txt" "$ROOT/guest/out/packages.txt" > "$APP/Contents/Resources/Licenses/Guest.txt"
+# brand logos on container tiles (Simple Icons; see app/scripts/brand-logos.py)
+install -m 0644 "$ROOT/packaging/licenses/Logos.txt" "$APP/Contents/Resources/Licenses/Logos.txt"
 
 ICON=$(mktemp -d)/Cove.iconset
 mkdir -p "$ICON"

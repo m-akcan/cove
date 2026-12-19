@@ -6,9 +6,16 @@ import SwiftUI
 enum Prefs {
     /// Start the engine when the app opens (on by default).
     static let startEngineOnLaunch = "startEngineOnLaunch"
+    /// Look for new releases on GitHub (on by default).
+    static let checkForUpdates = "checkForUpdates"
+    /// Install them by itself when no container is running (off by default).
+    static let autoInstallUpdates = "autoInstallUpdates"
+    static let lastUpdateCheck = "lastUpdateCheck"
+    /// The version a notification already went out for.
+    static let notifiedUpdate = "notifiedUpdate"
 
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true])
+        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true, checkForUpdates: true, autoInstallUpdates: false])
     }
 }
 
@@ -22,6 +29,9 @@ final class EngineMonitor: ObservableObject {
 }
 
 enum DetailTab: String, CaseIterable { case logs = "Logs", stats = "Stats", terminal = "Terminal", info = "Info" }
+
+/// The container list's All / Running / Stopped switch.
+enum StateFilter: String, CaseIterable { case all = "All", running = "Running", stopped = "Stopped" }
 
 enum Pane: String, CaseIterable, Identifiable {
     case containers = "Containers"
@@ -62,10 +72,16 @@ final class AppModel: ObservableObject {
     @Published var selectedContainer: String?
     @Published var detailTab: DetailTab = .logs
     @Published var search = ""
+    @Published var stateFilter: StateFilter = .all
     @Published var error: String?
     @Published var busy: Set<String> = []
+    /// The container list is current: the engine is running and has been
+    /// listed, or a probe found it stopped. Until then `runningCount` says 0
+    /// only because nothing has loaded yet.
+    private(set) var settled = false
 
     let docker = DockerClient(socketPath: CovePaths.dockerSocket.path)
+    let updater: Updater
     private var events: UnixHTTP.Stream?
     private var watcher: RunDirWatcher?
     private var pollTimer: Timer?
@@ -79,10 +95,13 @@ final class AppModel: ObservableObject {
     init(fixtures: Bool = false, autoStart: Bool = false) {
         self.fixtures = fixtures
         self.autoStartPending = autoStart && !fixtures
+        self.updater = Updater(enabled: autoStart && !fixtures)
+        updater.model = self
         guard !fixtures else { return }
         watcher = RunDirWatcher { [weak self] in self?.probe() }
         watchVisibility()
         probe()
+        updater.start()
     }
 
     // MARK: engine lifecycle
@@ -101,7 +120,9 @@ final class AppModel: ObservableObject {
                 autoStartPending = false
                 // Nothing answers on cove.sock: no engine, not even one still
                 // booting. An engine started elsewhere is left alone.
-                if st == nil, engine == .stopped, UserDefaults.standard.bool(forKey: Prefs.startEngineOnLaunch) {
+                // (after an update the engine comes back if it was running)
+                if st == nil, engine == .stopped,
+                   UserDefaults.standard.bool(forKey: Prefs.startEngineOnLaunch) || CommandLine.arguments.contains("--resume-engine") {
                     startEngine()
                     return
                 }
@@ -117,8 +138,13 @@ final class AppModel: ObservableObject {
                     refreshAll()
                 }
             } else if st == nil {
+                if engine == .stopped, !settled {
+                    settled = true
+                    updater.engineSettled()
+                }
                 if engine == .running || engine == .stopping {
                     engine = .stopped
+                    settled = true
                     disconnectEvents()
                     containers = []
                     images = []
@@ -132,6 +158,7 @@ final class AppModel: ObservableObject {
     func startEngine() {
         guard engine == .stopped else { return }
         engine = .starting
+        settled = false
         error = nil
         Task {
             var args = ["start"]
@@ -172,6 +199,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Stop the engine and wait until it's down (an update replaces it).
+    func stopEngineForUpdate() async {
+        guard engine == .running || engine == .starting else { return }
+        engine = .stopping
+        settled = false
+        disconnectEvents()
+        _ = await EngineControl.run(["stop"])
+        probe()
+    }
+
+    func confirmUpdate() {
+        guard let r = updater.release else { return }
+        let n = runningCount
+        let what = n == 0 ? "Cove quits and opens again with the new version."
+            : "Cove quits and opens again, and the engine restarts: your \(n == 1 ? "running container stops" : "\(n) running containers stop"), and those with a restart policy start again."
+        confirm("Install Cove \(r.version)?", what, button: "Install and Restart") { self.updater.install() }
+    }
+
     func reclaim() {
         Task { _ = await EngineControl.send("reclaim") }
     }
@@ -194,7 +239,12 @@ final class AppModel: ObservableObject {
             updatePolling()
         }
     }
-    weak var menuWindow: NSWindow? { didSet { updatePolling() } }
+    weak var menuWindow: NSWindow? {
+        didSet {
+            updatePolling()
+            if menuWindow != nil { updater.checkIfDue() }
+        }
+    }
     private var observers: [NSObjectProtocol] = []
 
     private func watchVisibility() {
@@ -283,6 +333,10 @@ final class AppModel: ObservableObject {
                     .sorted { ($0.group ?? $0.name, $0.name) < ($1.group ?? $1.name, $1.name) }
                 images = ims.sorted { $0.tag < $1.tag }
                 volumes = vols.sorted { $0.name < $1.name }
+                if !settled {
+                    settled = true
+                    updater.engineSettled()
+                }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -390,6 +444,8 @@ final class AppModel: ObservableObject {
     // MARK: derived
 
     var runningCount: Int { containers.filter(\.isRunning).count }
+    /// Nothing would be interrupted by restarting the engine right now.
+    var idle: Bool { settled && (engine == .stopped || (engine == .running && runningCount == 0)) }
 
     /// The kubelet keeps a pod container's last run after a restart, for
     /// its logs; list only the newest run of each.
@@ -411,8 +467,13 @@ final class AppModel: ObservableObject {
     /// Containers grouped by compose project; standalone ones under nil.
     var groupedContainers: [(project: String?, items: [Container])] {
         let q = search.lowercased()
-        let filtered = q.isEmpty ? containers : containers.filter {
-            $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
+        let filtered = containers.filter {
+            switch stateFilter {
+            case .all: break
+            case .running: guard $0.isRunning else { return false }
+            case .stopped: guard !$0.isRunning else { return false }
+            }
+            return q.isEmpty || $0.name.lowercased().contains(q) || $0.image.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
         }
         var groups: [String: [Container]] = [:]
         var loose: [Container] = []
@@ -432,6 +493,7 @@ final class AppModel: ObservableObject {
 
     func loadFixtures() {
         engine = .running
+        updater.loadFixture()
         status = EngineStatus(ready: true, bootMs: 707, uptime: 3 * 3600 + 1260, pid: 4242, footprint: 247 << 20, cpuSeconds: 12.4,
                               returned: 3_481 << 20, guestResident: 221 << 20, guestRAM: 2048 << 20, ports: ["0.0.0.0:8080/tcp", "127.0.0.1:5432/tcp"])
         func c(_ name: String, _ image: String, _ state: String, _ status: String, _ ports: [Int] = [], project: String? = nil, service: String? = nil) -> Container {
@@ -451,16 +513,20 @@ final class AppModel: ObservableObject {
             c("ollama", "ollama/ollama:latest", "running", "Up 25 minutes", [11434]),
             c("quirky_hopper", "alpine:3.25", "exited", "Exited (0) 2 minutes ago"),
             c("docs-preview", "squidfunk/mkdocs-material", "exited", "Exited (137) 1 hour ago", [8000]),
+            c("billing-worker", "localhost:5000/acme/billing:dev@sha256:9f86d081884c7d65", "running", "Up 12 minutes (unhealthy)", project: "billing", service: "worker"),
+            c("billing-ledger", "acme/ledger:dev", "exited", "Exited (1) 4 minutes ago", project: "billing", service: "ledger"),
+            c("billing-store-1", "minio/minio:latest", "running", "Up 12 minutes (healthy)", [9000, 9001], project: "billing", service: "store"),
         ]
         selectedContainer = containers.first?.id
+        func ago(days: Int) -> Int64 { Int64(Date().timeIntervalSince1970) - Int64(days * 86400 + 3600) }
         images = [
-            ImageSummary(id: "sha256:a1b2c3d4e5f6a7b8", repoTags: ["nginx:alpine"], size: 52_100_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:b2c3d4e5f6a7b8c9", repoTags: ["node:24-alpine"], size: 161_400_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:c3d4e5f6a7b8c9d0", repoTags: ["postgres:18-alpine"], size: 278_900_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:d4e5f6a7b8c9d0e1", repoTags: ["redis:alpine"], size: 61_200_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:e5f6a7b8c9d0e1f2", repoTags: ["ollama/ollama:latest"], size: 3_120_000_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:f6a7b8c9d0e1f2a3", repoTags: ["alpine:3.25"], size: 8_400_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:0a1b2c3d4e5f6a7b", repoTags: nil, size: 412_000_000, created: 0, containers: 0),
+            ImageSummary(id: "sha256:a1b2c3d4e5f6a7b8", repoTags: ["nginx:alpine"], size: 52_100_000, created: ago(days: 12), containers: 1),
+            ImageSummary(id: "sha256:b2c3d4e5f6a7b8c9", repoTags: ["node:24-alpine"], size: 161_400_000, created: ago(days: 5), containers: 1),
+            ImageSummary(id: "sha256:c3d4e5f6a7b8c9d0", repoTags: ["postgres:18-alpine"], size: 278_900_000, created: ago(days: 21), containers: 1),
+            ImageSummary(id: "sha256:d4e5f6a7b8c9d0e1", repoTags: ["redis:alpine"], size: 61_200_000, created: ago(days: 30), containers: 1),
+            ImageSummary(id: "sha256:e5f6a7b8c9d0e1f2", repoTags: ["ollama/ollama:latest"], size: 3_120_000_000, created: ago(days: 2), containers: 1),
+            ImageSummary(id: "sha256:f6a7b8c9d0e1f2a3", repoTags: ["alpine:3.25"], size: 8_400_000, created: ago(days: 60), containers: 1),
+            ImageSummary(id: "sha256:0a1b2c3d4e5f6a7b", repoTags: nil, size: 412_000_000, created: ago(days: 0), containers: 0),
         ]
         volumes = [
             Volume(name: "shop_pgdata", driver: "local", mountpoint: "/var/lib/docker/volumes/shop_pgdata/_data", createdAt: nil, labels: ["com.docker.compose.project": "shop"]),

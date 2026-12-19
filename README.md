@@ -67,6 +67,16 @@ engine is set up, it makes `cove` your docker context; otherwise
 `docker context use cove` switches, and `docker context use default` switches
 back. Run it again to update.
 
+### Updates
+
+Cove asks GitHub for new releases when it starts and about once a day after
+that (no account, nothing about your Mac or containers is sent). When there is
+one, it says so in the sidebar and the menu bar, and **Install** downloads it,
+checks its SHA-256, and restarts Cove with the new version; containers with a
+restart policy come back with the engine. Under Engine → Updates you can turn
+the check off, or let Cove install updates by itself while no container is
+running. A Homebrew install is left to `brew upgrade cove`.
+
 ### Homebrew
 
 ```bash
@@ -340,3 +350,9 @@ switches and the guest kernel's options.
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT](LICENSE-MIT), at your option.
+
+The app shows project logos on container and image tiles, drawn from
+[Simple Icons](https://simpleicons.org) (CC0). Each logo is a trademark of its
+owner and only identifies the software a container runs; Cove isn't affiliated
+with or endorsed by any of them. Sources and per-logo licences are in
+[packaging/licenses/Logos.txt](packaging/licenses/Logos.txt).

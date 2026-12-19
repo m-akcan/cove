@@ -58,6 +58,8 @@ struct Sidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            UpdateCard()
+                .padding(.horizontal, 10)
             EngineCard()
                 .padding(10)
         }
@@ -70,6 +72,62 @@ struct Sidebar: View {
         case .images: return model.images.count
         case .volumes: return model.volumes.count
         case .engine: return 0
+        }
+    }
+}
+
+/// A new Cove release, above the engine card.
+struct UpdateCard: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updater: Updater
+
+    var body: some View {
+        if let r = updater.release, !updater.dismissed || updater.busy {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.coveAccent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Update available").font(.system(size: 12, weight: .semibold))
+                        Text("Cove \(r.version)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if !updater.busy {
+                        Button { updater.dismissed = true } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Hide for now")
+                    }
+                }
+                switch updater.phase {
+                case .downloading(let p):
+                    ProgressView(value: p).controlSize(.small)
+                    Text("Downloading… \(Int(p * 100))%").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                case .installing:
+                    Text("Restarting Cove…").font(.system(size: 11)).foregroundStyle(.secondary)
+                default:
+                    if case .failed(let msg) = updater.phase {
+                        Text(msg).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        if updater.brewManaged {
+                            Text("brew upgrade cove").font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                        } else if updater.canInstall {
+                            Button("Install") { model.confirmUpdate() }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                        } else {
+                            Button("Download") { NSWorkspace.shared.open(r.page) }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
+                        Button("What's new") { NSWorkspace.shared.open(r.page) }
+                            .buttonStyle(.link).font(.system(size: 11))
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.coveAccent.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.coveAccent.opacity(0.3), lineWidth: 0.5))
         }
     }
 }
@@ -91,16 +149,20 @@ struct EngineCard: View {
                 model.engine == .running ? model.stopEngine() : model.startEngine()
             } label: {
                 Image(systemName: model.engine == .running ? "stop.fill" : "play.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 22)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(model.engine == .running ? Color.secondary : Color.white)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(model.engine == .running ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.coveAccent)))
+                    .contentShape(Circle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .disabled(model.engine == .starting || model.engine == .stopping)
             .help(model.engine == .running ? "Stop engine" : "Start engine")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
     }
 
     private var dotColor: Color {
@@ -127,12 +189,13 @@ struct EngineCard: View {
 struct StatusDot: View {
     var color: Color
     var pulsing = false
+    var size: CGFloat = 8
     @ViewState private var on = false
 
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 8, height: 8)
+            .frame(width: size, height: size)
             .opacity(pulsing && on ? 0.35 : 1)
             .animation(pulsing ? .easeInOut(duration: 0.7).repeatForever() : .default, value: on)
             .onAppear { on = pulsing }
