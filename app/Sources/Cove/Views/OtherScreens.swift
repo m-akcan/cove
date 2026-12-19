@@ -331,6 +331,7 @@ struct Metric: View {
 struct StartupSection: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(Prefs.startEngineOnLaunch) private var startOnLaunch = true
+    @AppStorage(Prefs.dockOnlyWithWindow) private var dockOnlyWithWindow = true
     @ViewState private var login = LoginItem.status
 
     var body: some View {
@@ -353,6 +354,15 @@ struct StartupSection: View {
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                             .disabled(!LoginItem.isAppBundle)
                         loginHint
+                    }
+                }
+                GridRow(alignment: .top) {
+                    Text("Hide from Dock when closed")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("", isOn: $dockOnlyWithWindow)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        Text("Closing the window (⌘W) leaves Cove in the menu bar only.")
+                            .font(.caption).foregroundStyle(.tertiary)
                     }
                 }
             }
