@@ -6,9 +6,16 @@ import SwiftUI
 enum Prefs {
     /// Start the engine when the app opens (on by default).
     static let startEngineOnLaunch = "startEngineOnLaunch"
+    /// Look for new releases on GitHub (on by default).
+    static let checkForUpdates = "checkForUpdates"
+    /// Install them by itself when no container is running (off by default).
+    static let autoInstallUpdates = "autoInstallUpdates"
+    static let lastUpdateCheck = "lastUpdateCheck"
+    /// The version a notification already went out for.
+    static let notifiedUpdate = "notifiedUpdate"
 
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true])
+        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true, checkForUpdates: true, autoInstallUpdates: false])
     }
 }
 
@@ -70,6 +77,7 @@ final class AppModel: ObservableObject {
     @Published var busy: Set<String> = []
 
     let docker = DockerClient(socketPath: CovePaths.dockerSocket.path)
+    let updater: Updater
     private var events: UnixHTTP.Stream?
     private var watcher: RunDirWatcher?
     private var pollTimer: Timer?
@@ -83,10 +91,13 @@ final class AppModel: ObservableObject {
     init(fixtures: Bool = false, autoStart: Bool = false) {
         self.fixtures = fixtures
         self.autoStartPending = autoStart && !fixtures
+        self.updater = Updater(enabled: autoStart && !fixtures)
+        updater.model = self
         guard !fixtures else { return }
         watcher = RunDirWatcher { [weak self] in self?.probe() }
         watchVisibility()
         probe()
+        updater.start()
     }
 
     // MARK: engine lifecycle
@@ -105,7 +116,9 @@ final class AppModel: ObservableObject {
                 autoStartPending = false
                 // Nothing answers on cove.sock: no engine, not even one still
                 // booting. An engine started elsewhere is left alone.
-                if st == nil, engine == .stopped, UserDefaults.standard.bool(forKey: Prefs.startEngineOnLaunch) {
+                // (after an update the engine comes back if it was running)
+                if st == nil, engine == .stopped,
+                   UserDefaults.standard.bool(forKey: Prefs.startEngineOnLaunch) || CommandLine.arguments.contains("--resume-engine") {
                     startEngine()
                     return
                 }
@@ -176,6 +189,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Stop the engine and wait until it's down (an update replaces it).
+    func stopEngineForUpdate() async {
+        guard engine == .running || engine == .starting else { return }
+        engine = .stopping
+        disconnectEvents()
+        _ = await EngineControl.run(["stop"])
+        probe()
+    }
+
+    func confirmUpdate() {
+        guard let r = updater.release else { return }
+        let n = runningCount
+        let what = n == 0 ? "Cove quits and opens again with the new version."
+            : "Cove quits and opens again, and the engine restarts: your \(n == 1 ? "running container stops" : "\(n) running containers stop"), and those with a restart policy start again."
+        confirm("Install Cove \(r.version)?", what, button: "Install and Restart") { self.updater.install() }
+    }
+
     func reclaim() {
         Task { _ = await EngineControl.send("reclaim") }
     }
@@ -198,7 +228,12 @@ final class AppModel: ObservableObject {
             updatePolling()
         }
     }
-    weak var menuWindow: NSWindow? { didSet { updatePolling() } }
+    weak var menuWindow: NSWindow? {
+        didSet {
+            updatePolling()
+            if menuWindow != nil { updater.checkIfDue() }
+        }
+    }
     private var observers: [NSObjectProtocol] = []
 
     private func watchVisibility() {
@@ -441,6 +476,7 @@ final class AppModel: ObservableObject {
 
     func loadFixtures() {
         engine = .running
+        updater.loadFixture()
         status = EngineStatus(ready: true, bootMs: 707, uptime: 3 * 3600 + 1260, pid: 4242, footprint: 247 << 20, cpuSeconds: 12.4,
                               returned: 3_481 << 20, guestResident: 221 << 20, guestRAM: 2048 << 20, ports: ["0.0.0.0:8080/tcp", "127.0.0.1:5432/tcp"])
         func c(_ name: String, _ image: String, _ state: String, _ status: String, _ ports: [Int] = [], project: String? = nil, service: String? = nil) -> Container {
@@ -465,14 +501,15 @@ final class AppModel: ObservableObject {
             c("billing-store-1", "minio/minio:latest", "running", "Up 12 minutes (healthy)", [9000, 9001], project: "billing", service: "store"),
         ]
         selectedContainer = containers.first?.id
+        func ago(days: Int) -> Int64 { Int64(Date().timeIntervalSince1970) - Int64(days * 86400 + 3600) }
         images = [
-            ImageSummary(id: "sha256:a1b2c3d4e5f6a7b8", repoTags: ["nginx:alpine"], size: 52_100_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:b2c3d4e5f6a7b8c9", repoTags: ["node:24-alpine"], size: 161_400_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:c3d4e5f6a7b8c9d0", repoTags: ["postgres:18-alpine"], size: 278_900_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:d4e5f6a7b8c9d0e1", repoTags: ["redis:alpine"], size: 61_200_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:e5f6a7b8c9d0e1f2", repoTags: ["ollama/ollama:latest"], size: 3_120_000_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:f6a7b8c9d0e1f2a3", repoTags: ["alpine:3.25"], size: 8_400_000, created: 0, containers: 1),
-            ImageSummary(id: "sha256:0a1b2c3d4e5f6a7b", repoTags: nil, size: 412_000_000, created: 0, containers: 0),
+            ImageSummary(id: "sha256:a1b2c3d4e5f6a7b8", repoTags: ["nginx:alpine"], size: 52_100_000, created: ago(days: 12), containers: 1),
+            ImageSummary(id: "sha256:b2c3d4e5f6a7b8c9", repoTags: ["node:24-alpine"], size: 161_400_000, created: ago(days: 5), containers: 1),
+            ImageSummary(id: "sha256:c3d4e5f6a7b8c9d0", repoTags: ["postgres:18-alpine"], size: 278_900_000, created: ago(days: 21), containers: 1),
+            ImageSummary(id: "sha256:d4e5f6a7b8c9d0e1", repoTags: ["redis:alpine"], size: 61_200_000, created: ago(days: 30), containers: 1),
+            ImageSummary(id: "sha256:e5f6a7b8c9d0e1f2", repoTags: ["ollama/ollama:latest"], size: 3_120_000_000, created: ago(days: 2), containers: 1),
+            ImageSummary(id: "sha256:f6a7b8c9d0e1f2a3", repoTags: ["alpine:3.25"], size: 8_400_000, created: ago(days: 60), containers: 1),
+            ImageSummary(id: "sha256:0a1b2c3d4e5f6a7b", repoTags: nil, size: 412_000_000, created: ago(days: 0), containers: 0),
         ]
         volumes = [
             Volume(name: "shop_pgdata", driver: "local", mountpoint: "/var/lib/docker/volumes/shop_pgdata/_data", createdAt: nil, labels: ["com.docker.compose.project": "shop"]),

@@ -1,8 +1,17 @@
 import SwiftUI
+import UserNotifications
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated { QuietLaunch.begin() }
+        // notifications need an app bundle (there is none under `swift run`)
+        if LoginItem.isAppBundle { UNUserNotificationCenter.current().delegate = self }
+    }
+    /// The update notification was clicked.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { Updater.showApp() } }
+        done()
     }
     /// Closing the window keeps Cove in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -19,12 +28,17 @@ struct CoveApp: App {
             RootView()
                 .environmentObject(model)
                 .environmentObject(model.monitor)
+                .environmentObject(model.updater)
                 .frame(minWidth: 900, minHeight: 540)
         }
         .defaultSize(width: 1120, height: 700)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updater.check(manual: true) }
+                    .disabled(!model.updater.enabled || model.updater.busy)
+            }
             CommandMenu("Engine") {
                 Button("Start Engine") { model.startEngine() }
                     .disabled(model.engine != .stopped)
@@ -37,7 +51,7 @@ struct CoveApp: App {
         }
 
         MenuBarExtra {
-            MenuBarView().environmentObject(model).environmentObject(model.monitor)
+            MenuBarView().environmentObject(model).environmentObject(model.monitor).environmentObject(model.updater)
         } label: {
             Image(systemName: model.engine == .running ? "water.waves" : "water.waves.slash")
         }

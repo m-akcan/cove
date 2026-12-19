@@ -72,11 +72,15 @@ enum Snapshotter {
         model.engine = .stopped
         shoot("engine-off", size: size, RootView(), model: model, dir: dir, dark: dark)
         model.loadFixtures()
+        // the whole settings page, down to Updates
+        model.section = .engine
+        shoot("engine-tall", size: NSSize(width: 1120, height: 1500), RootView(), model: model, dir: dir, dark: dark)
+        model.section = .containers
         shoot("logos", size: NSSize(width: 1120, height: 900), LogoSheet(), model: model, dir: dir, dark: dark)
-        shoot("menubar", size: NSSize(width: 300, height: 470), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
+        shoot("menubar", size: NSSize(width: 300, height: 510), MenuBarView().fixedSize(), model: model, dir: dir, dark: dark)
     }
     static func shoot(_ name: String, size: NSSize, _ view: some View, model: AppModel, dir: URL, dark: Bool, settle: Double = 0.9) {
-        let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor))
+        let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(model.monitor).environmentObject(model.updater))
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.backgroundColor = .windowBackgroundColor

@@ -6,21 +6,30 @@ struct ImagesScreen: View {
     @ViewState private var filter = ""
     @ViewState private var pulling = false
     @ViewState private var building = false
+    // the column the list is sorted by, kept between launches
+    @AppStorage("imageSort") private var sortKey = ImageSort.repository
+    @AppStorage("imageSortAscending") private var ascending = true
 
     var body: some View {
-        let shown = filter.isEmpty ? model.images : model.images.filter { $0.tag.localizedCaseInsensitiveContains(filter) }
-        Table(shown, selection: $selection) {
-            TableColumn("Repository") { img in
+        let matching = filter.isEmpty ? model.images : model.images.filter { $0.tag.localizedCaseInsensitiveContains(filter) }
+        // ties (same repository, same size) fall back to the full tag, then the ID
+        let shown = matching.sorted(using: [sortKey.comparator(ascending), KeyPathComparator(\.tag), KeyPathComparator(\.id)])
+        Table(shown, selection: $selection, sortOrder: sortOrder) {
+            TableColumn("Repository", value: \.repositorySortKey) { img in
                 HStack(spacing: 8) {
                     ContainerIcon(art: img.art, size: 20, dimmed: !model.imageInUse(img))
                     Text(img.repository).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 }
             }
             .width(min: 180, ideal: 260)
-            TableColumn("Tag") { img in Text(img.version).foregroundStyle(.secondary) }.width(min: 60, ideal: 110)
-            TableColumn("ID") { img in Text(img.shortID).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary) }
+            TableColumn("Tag", value: \.version) { img in Text(img.version).foregroundStyle(.secondary) }.width(min: 60, ideal: 110)
+            TableColumn("ID", value: \.shortID) { img in Text(img.shortID).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary) }
                 .width(min: 90, ideal: 110)
-            TableColumn("Size") { img in Text(Fmt.bytes(img.size)).monospacedDigit() }.width(min: 70, ideal: 90)
+            TableColumn("Size", value: \.size) { img in Text(Fmt.bytes(img.size)).monospacedDigit() }.width(min: 70, ideal: 90)
+            TableColumn("Created", value: \.created) { img in
+                Text(img.createdDate, format: .relative(presentation: .named)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .width(min: 80, ideal: 110)
             TableColumn("In use") { img in
                 if model.imageInUse(img) {
                     Label("In use", systemImage: "checkmark.circle.fill")
@@ -69,6 +78,33 @@ struct ImagesScreen: View {
         .navigationSubtitle("\(model.images.count) images · \(Fmt.bytes(model.images.reduce(0) { $0 + $1.size }))")
         .overlay {
             if model.images.isEmpty { Placeholder(symbol: "square.stack.3d.up", title: "No images") }
+        }
+    }
+}
+
+extension ImagesScreen {
+    /// The Table's sort order, read from and written to the stored column.
+    private var sortOrder: Binding<[KeyPathComparator<ImageSummary>]> {
+        Binding(get: { [sortKey.comparator(ascending)] }, set: { order in
+            guard let c = order.first, let key = ImageSort.allCases.first(where: { $0.comparator(true).keyPath == c.keyPath }) else { return }
+            sortKey = key
+            ascending = c.order == .forward
+        })
+    }
+}
+
+/// The columns the image list sorts by.
+enum ImageSort: String, CaseIterable {
+    case repository, tag, id, size, created
+
+    func comparator(_ ascending: Bool) -> KeyPathComparator<ImageSummary> {
+        let order: SortOrder = ascending ? .forward : .reverse
+        switch self {
+        case .repository: return KeyPathComparator(\.repositorySortKey, order: order)
+        case .tag: return KeyPathComparator(\.version, order: order)
+        case .id: return KeyPathComparator(\.shortID, order: order)
+        case .size: return KeyPathComparator(\.size, order: order)
+        case .created: return KeyPathComparator(\.created, order: order)
         }
     }
 }
@@ -218,6 +254,8 @@ struct EngineScreen: View {
 
                 StartupSection()
 
+                UpdatesSection()
+
                 KubernetesSection()
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -347,6 +385,73 @@ struct StartupSection: View {
             model.error = "Couldn't \(on ? "add Cove to" : "remove Cove from") Login Items: \(error.localizedDescription)"
         }
         login = LoginItem.status
+    }
+}
+
+struct UpdatesSection: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updater: Updater
+    @AppStorage(Prefs.checkForUpdates) private var checkAutomatically = true
+    @AppStorage(Prefs.autoInstallUpdates) private var installAutomatically = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Updates").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("Version")
+                    HStack(spacing: 10) {
+                        Text("Cove \(updater.currentVersion)").monospacedDigit()
+                        status
+                        Button("Check Now") { updater.check(manual: true) }
+                            .controlSize(.small)
+                            .disabled(!updater.enabled || updater.busy)
+                    }
+                }
+                GridRow(alignment: .top) {
+                    Text("Check automatically")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("", isOn: $checkAutomatically)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        Text("Asks GitHub for new releases about once a day and tells you. Nothing about your Mac or containers is sent.")
+                            .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                GridRow(alignment: .top) {
+                    Text("Install automatically")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("", isOn: $installAutomatically)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .disabled(!checkAutomatically || !updater.canInstall)
+                        Text(installHint).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.system(size: 13))
+            .disabled(!updater.enabled)
+        }
+    }
+
+    private var installHint: String {
+        if !updater.enabled { return "Available when Cove runs as Cove.app." }
+        if updater.brewManaged { return "Cove came from Homebrew: update it with brew upgrade cove." }
+        if !updater.canInstall { return "Cove can't write to the folder it's in, so it can only tell you about updates." }
+        return "Only while no container is running: Cove restarts to update."
+    }
+
+    @ViewBuilder private var status: some View {
+        switch updater.phase {
+        case .checking: Text("Checking…").foregroundStyle(.secondary)
+        case .upToDate: Label("Up to date", systemImage: "checkmark.circle.fill").foregroundStyle(Color.running)
+        case .available, .downloading, .installing:
+            if let r = updater.release {
+                Button("Cove \(r.version) is available") { model.confirmUpdate() }
+                    .buttonStyle(.link)
+                    .disabled(updater.busy || !updater.canInstall)
+            }
+        case .failed(let msg): Text(msg).foregroundStyle(.orange).lineLimit(2)
+        case .idle: EmptyView()
+        }
     }
 }
 

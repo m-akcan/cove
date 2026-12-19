@@ -4,6 +4,7 @@ import SwiftUI
 struct MenuBarView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var monitor: EngineMonitor
+    @EnvironmentObject var updater: Updater
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -52,11 +53,13 @@ struct MenuBarView: View {
 
             Divider()
             VStack(spacing: 0) {
-                MenuButton(title: "Open Cove", symbol: "macwindow") {
-                    QuietLaunch.reveal()  // back in the Dock after a quiet start
-                    openWindow(id: "main")
-                    NSApp.activate()
+                if let r = updater.release {
+                    MenuButton(title: "Install Cove \(r.version)…", symbol: "arrow.down.circle.fill", hint: updater.busy ? "updating" : nil) {
+                        showWindow()
+                        if !updater.busy { model.confirmUpdate() }
+                    }
                 }
+                MenuButton(title: "Open Cove", symbol: "macwindow") { showWindow() }
                 switch model.engine {
                 case .running:
                     MenuButton(title: "Stop Engine", symbol: "stop.fill") { model.stopEngine() }
@@ -73,6 +76,12 @@ struct MenuBarView: View {
         }
         .frame(width: 300)
         .background(WindowReader { model.menuWindow = $0 })
+    }
+
+    private func showWindow() {
+        QuietLaunch.reveal()  // back in the Dock after a quiet start
+        openWindow(id: "main")
+        NSApp.activate()
     }
 
     private var stateText: String {
