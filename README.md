@@ -75,7 +75,9 @@ one, it says so in the sidebar and the menu bar, and **Install** downloads it,
 checks its SHA-256, and restarts Cove with the new version; containers with a
 restart policy come back with the engine. Under Engine → Updates you can turn
 the check off, or let Cove install updates by itself while no container is
-running. A Homebrew install is left to `brew upgrade cove`.
+running. A Homebrew install is left to `brew upgrade cove`. This arrives with
+the first release after 0.2.0; until then, run the install script again to
+update.
 
 ### Homebrew
 
@@ -167,14 +169,18 @@ current terms:
 
 A native SwiftUI app (`make app`):
 
-* containers grouped by compose project, with live logs, stats, info, and a
-  terminal into the container (no docker CLI needed);
-* images and volumes: pull an image (arm64, or amd64 under emulation) with
-  progress, or build one from a folder with a Dockerfile (`docker build` runs
-  in Terminal);
+* containers grouped by compose project, each with its project's logo
+  (Postgres, Redis, nginx and about 150 more), a running/stopped filter,
+  health badges, live logs, stats, info, and a terminal into the container
+  (no docker CLI needed);
+* images and volumes: sort images by name, size or age, pull an image (arm64,
+  or amd64 under emulation) with progress, or build one from a folder with a
+  Dockerfile (`docker build` runs in Terminal);
 * an engine page with the memory Activity Monitor shows, memory handed back
   to macOS, and the resource limits;
 * a menu bar item with the engine state and running containers;
+* update notices, and a one-click install of a new version (see
+  [Updates](#updates));
 * start-up settings on the engine page: the engine starts when the app opens
   (on by default), and with **Open at login** on, Cove opens at login in the
   menu bar only, so containers with a restart policy come back after a reboot.

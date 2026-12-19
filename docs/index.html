@@ -184,16 +184,17 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
     <div class="split flip row">
       <div>
         <h3>A Mac app that doesn't sit on your CPU</h3>
-        <p>Containers grouped by compose project, live logs and stats, a terminal into any
-          container, images and volumes, and a menu bar item. Pull an image or build one from a
-          folder without leaving the app.</p>
+        <p>Containers grouped by compose project, each with its project's logo, live logs and
+          stats, a terminal into any container, sortable images, volumes, and a menu bar item. Pull
+          an image or build one from a folder without leaving the app.</p>
         <ul>
           <li>Follows Docker's event stream instead of polling.</li>
           <li>Measured at 0.00 s of CPU per minute in the background, 37–52 MB of memory.</li>
           <li>Quitting the app leaves your containers running.</li>
+          <li>Tells you when a new version is out and installs it in one click.</li>
         </ul>
       </div>
-      <img src="assets/app-tour.gif" width="960" height="600" alt="App tour: logs, stats, terminal, Kubernetes pods, engine page">
+      <img src="assets/app-tour.gif" width="960" height="600" alt="App tour: logs, stats, terminal, images sorted by size, engine page">
     </div>
 
     <div class="split row">
@@ -303,7 +304,8 @@ footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; justify-content: space
 <pre><code>curl -fsSL https://m-akcan.github.io/cove/install.sh | sh
 docker run --rm hello-world</code></pre>
         <p>Installs Cove.app and the <code>cove</code> command, and gets <code>docker</code>
-          with compose and buildx if you don't have them. Run it again to update.
+          with compose and buildx if you don't have them. Releases after 0.2.0 tell you when an
+          update is out and install it in one click; running the script again updates too.
           <a href="install.sh">Read the script</a>.</p>
 <pre><code># or with Homebrew
 brew tap m-akcan/cove
