@@ -13,9 +13,13 @@ enum Prefs {
     static let lastUpdateCheck = "lastUpdateCheck"
     /// The version a notification already went out for.
     static let notifiedUpdate = "notifiedUpdate"
+    /// Closing the window takes Cove out of the Dock and the app switcher,
+    /// leaving it in the menu bar (on by default).
+    static let dockOnlyWithWindow = "dockOnlyWithWindow"
 
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true, checkForUpdates: true, autoInstallUpdates: false])
+        UserDefaults.standard.register(defaults: [startEngineOnLaunch: true, checkForUpdates: true, autoInstallUpdates: false,
+                                                     dockOnlyWithWindow: true])
     }
 }
 

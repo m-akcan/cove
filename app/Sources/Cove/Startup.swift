@@ -17,13 +17,13 @@ enum LoginItem {
 }
 
 /// Opened at login (or with `--background`): start in the menu bar only, with
-/// no window and no Dock icon, until someone opens the window.
+/// no window and no Dock icon, until someone opens the window. Closing the
+/// window later goes back to that menu-bar-only state, unless Engine →
+/// Startup says to keep the Dock icon (Prefs.dockOnlyWithWindow).
 @MainActor
 enum QuietLaunch {
     /// The first main window that shows up gets closed.
     private(set) static var pending = false
-    /// This launch started quiet (the Dock icon is off until a window opens).
-    private static var quiet = false
     private static weak var mainWindow: NSWindow?
     /// The window taken off screen at launch; its late attach is not a reopen.
     private static weak var hidden: NSWindow?
@@ -37,8 +37,11 @@ enum QuietLaunch {
             && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         let quiet = atLogin || CommandLine.arguments.contains("--background")
         if trace { print("launch: event=\(ev.map { String(fourCharCode: $0.eventID) } ?? "none") atLogin=\(atLogin) quiet=\(quiet) windows=\(NSApp.windows.map(describe))"); fflush(stdout) }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            guard let w = note.object as? NSWindow, isMainWindow(w) else { return }
+            MainActor.assumeIsolated { windowClosed(w) }
+        }
         guard quiet else { return }
-        Self.quiet = true
         NSApp.setActivationPolicy(.accessory)
         pending = true
         if let w = mainWindow ?? NSApp.windows.first(where: isMainWindow), w.isVisible {
@@ -56,15 +59,32 @@ enum QuietLaunch {
         if w === hidden { return }
         if pending {
             hide(w)
-        } else if quiet, NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
+        } else {
+            showInDock()
         }
     }
 
     /// Someone asked for the window: show it, and the Dock icon.
     static func reveal() {
         pending = false
-        if quiet { NSApp.setActivationPolicy(.regular) }
+        showInDock()
+    }
+
+    /// The main window closed (Cmd+W, the close button): leave the Dock and
+    /// the app switcher, if the setting says so. The menu bar item stays.
+    private static func windowClosed(_ w: NSWindow) {
+        guard UserDefaults.standard.bool(forKey: Prefs.dockOnlyWithWindow) else { return }
+        if trace { print("launch: closed \(describe(w))"); fflush(stdout) }
+        // willClose comes while the window is still on screen: switch once
+        // it is gone, and only if no main window came back in the meantime.
+        DispatchQueue.main.async {
+            guard !NSApp.windows.contains(where: { isMainWindow($0) && $0.isVisible }) else { return }
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    private static func showInDock() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
     }
 
     private static func hide(_ w: NSWindow) {

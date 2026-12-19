@@ -13,6 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.async { MainActor.assumeIsolated { Updater.showApp() } }
         done()
     }
+    /// Opened again (Finder, Spotlight, the notification) while only in the
+    /// menu bar: come back to the Dock; SwiftUI then opens the main window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            if QuietLaunch.trace { print("launch: reopen visible=\(hasVisibleWindows) policy=\(NSApp.activationPolicy().rawValue)"); fflush(stdout) }
+            QuietLaunch.reveal()
+        }
+        return true
+    }
     /// Closing the window keeps Cove in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     /// Docker would leave open terminal shells running in their containers.
