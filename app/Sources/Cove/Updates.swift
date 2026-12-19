@@ -38,6 +38,8 @@ final class Updater: ObservableObject {
     private(set) var currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     weak var model: AppModel?
     private var staged: (version: String, app: URL)?
+    /// An automatic install waits for the container list to load.
+    private var autoInstallPending = false
     private var observers: [NSObjectProtocol] = []
 
     static let repo = "m-akcan/cove"
@@ -105,6 +107,8 @@ final class Updater: ObservableObject {
         guard enabled, !busy else { return }
         let before = phase
         phase = .checking
+        // count the attempt: a failure looks again in an hour, not on every focus
+        UserDefaults.standard.set(Date().timeIntervalSince1970 - 23 * 3600, forKey: Prefs.lastUpdateCheck)
         Task {
             do {
                 let newest = try await Self.newestRelease(feed: feed, userAgent: "Cove/\(currentVersion)")
@@ -199,20 +203,36 @@ final class Updater: ObservableObject {
     /// Pressed Install (after the confirmation).
     func install() {
         guard let r = release, canInstall, !busy else { return }
-        Task { await install(r, quiet: false) }
+        Task { await install(r, quiet: false, automatic: false) }
     }
 
     /// The automatic route: only when nothing would be interrupted.
     private func installIfIdle() {
-        guard let r = release, canInstall, let model, model.runningCount == 0 else { return }
+        guard let r = release, canInstall, !busy, let model else { return }
+        guard model.settled else {
+            autoInstallPending = true  // engineSettled() tries again
+            return
+        }
+        autoInstallPending = false
+        guard model.idle else { return }
         let windowShown = model.mainWindow?.isVisible == true
-        Task { await install(r, quiet: !windowShown) }
+        Task { await install(r, quiet: !windowShown, automatic: true) }
     }
 
-    private func install(_ r: Release, quiet: Bool) async {
+    /// The model knows what's running now.
+    func engineSettled() {
+        if autoInstallPending { installIfIdle() }
+    }
+
+    private func install(_ r: Release, quiet: Bool, automatic: Bool = false) async {
         var engineStopped = false
         do {
             let app = try await prepare(r)
+            // the download took a while: something may have started meanwhile
+            if automatic, model?.idle != true {
+                phase = .available
+                return
+            }
             phase = .installing
             let engineUp = model?.engine == .running || model?.engine == .starting
             if engineUp {

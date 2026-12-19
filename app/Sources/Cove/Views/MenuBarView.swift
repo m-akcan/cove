@@ -56,7 +56,7 @@ struct MenuBarView: View {
                 if let r = updater.release {
                     MenuButton(title: "Install Cove \(r.version)…", symbol: "arrow.down.circle.fill", hint: updater.busy ? "updating" : nil) {
                         showWindow()
-                        if !updater.busy { model.confirmUpdate() }
+                        if !updater.busy, updater.canInstall { model.confirmUpdate() }
                     }
                 }
                 MenuButton(title: "Open Cove", symbol: "macwindow") { showWindow() }

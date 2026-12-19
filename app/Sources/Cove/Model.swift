@@ -75,6 +75,10 @@ final class AppModel: ObservableObject {
     @Published var stateFilter: StateFilter = .all
     @Published var error: String?
     @Published var busy: Set<String> = []
+    /// The container list is current: the engine is running and has been
+    /// listed, or a probe found it stopped. Until then `runningCount` says 0
+    /// only because nothing has loaded yet.
+    private(set) var settled = false
 
     let docker = DockerClient(socketPath: CovePaths.dockerSocket.path)
     let updater: Updater
@@ -134,8 +138,13 @@ final class AppModel: ObservableObject {
                     refreshAll()
                 }
             } else if st == nil {
+                if engine == .stopped, !settled {
+                    settled = true
+                    updater.engineSettled()
+                }
                 if engine == .running || engine == .stopping {
                     engine = .stopped
+                    settled = true
                     disconnectEvents()
                     containers = []
                     images = []
@@ -149,6 +158,7 @@ final class AppModel: ObservableObject {
     func startEngine() {
         guard engine == .stopped else { return }
         engine = .starting
+        settled = false
         error = nil
         Task {
             var args = ["start"]
@@ -193,6 +203,7 @@ final class AppModel: ObservableObject {
     func stopEngineForUpdate() async {
         guard engine == .running || engine == .starting else { return }
         engine = .stopping
+        settled = false
         disconnectEvents()
         _ = await EngineControl.run(["stop"])
         probe()
@@ -322,6 +333,10 @@ final class AppModel: ObservableObject {
                     .sorted { ($0.group ?? $0.name, $0.name) < ($1.group ?? $1.name, $1.name) }
                 images = ims.sorted { $0.tag < $1.tag }
                 volumes = vols.sorted { $0.name < $1.name }
+                if !settled {
+                    settled = true
+                    updater.engineSettled()
+                }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -429,6 +444,8 @@ final class AppModel: ObservableObject {
     // MARK: derived
 
     var runningCount: Int { containers.filter(\.isRunning).count }
+    /// Nothing would be interrupted by restarting the engine right now.
+    var idle: Bool { settled && (engine == .stopped || (engine == .running && runningCount == 0)) }
 
     /// The kubelet keeps a pod container's last run after a restart, for
     /// its logs; list only the newest run of each.
