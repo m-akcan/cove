@@ -190,16 +190,31 @@ struct StatusDot: View {
     var color: Color
     var pulsing = false
     var size: CGFloat = 8
-    @ViewState private var on = false
+
+    var body: some View {
+        // A repeatForever animation keeps redrawing the window after the
+        // value it animates stops changing. Two separate views, so that the
+        // animation goes away together with the pulsing one.
+        if pulsing {
+            PulsingDot(color: color, size: size)
+        } else {
+            Circle().fill(color).frame(width: size, height: size)
+        }
+    }
+}
+
+private struct PulsingDot: View {
+    let color: Color
+    let size: CGFloat
+    @ViewState private var dim = false
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: size, height: size)
-            .opacity(pulsing && on ? 0.35 : 1)
-            .animation(pulsing ? .easeInOut(duration: 0.7).repeatForever() : .default, value: on)
-            .onAppear { on = pulsing }
-            .onChange(of: pulsing) { _, p in on = p }
+            .opacity(dim ? 0.35 : 1)
+            .animation(.easeInOut(duration: 0.7).repeatForever(), value: dim)
+            .onAppear { dim = true }
     }
 }
 
