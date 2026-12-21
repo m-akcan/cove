@@ -3,6 +3,7 @@
 mod daemon;
 mod dns;
 mod k8s;
+mod launch;
 mod logger;
 mod mcp;
 mod paths;
@@ -11,7 +12,7 @@ mod watch;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -146,25 +147,22 @@ fn start(args: &[String]) {
         warn_fast_disk();
     }
     std::fs::create_dir_all(paths::log_dir()).expect("log dir");
-    let log = std::fs::File::create(paths::log_dir().join("cove.log")).expect("log file");
+    let log = paths::log_dir().join("cove.log");
     let exe = std::env::current_exe().expect("exe");
     let t = Instant::now();
-    let mut cmd = Command::new(exe);
-    cmd.arg("daemon").args(opts_to_args(&o)).stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log);
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().expect("spawn daemon");
+    let mut engine = launch::spawn(&exe, &opts_to_args(&o), &log).expect("start daemon");
     print!("starting cove ({} vCPUs, {} MiB) ", o.cpus, o.mem_mb);
     let _ = std::io::stdout().flush();
+    let mut checked = Instant::now();
     loop {
-        if let Ok(Some(st)) = child.try_wait() {
-            println!("\ncove exited early ({st}); see {}", paths::tilde(&paths::log_dir().join("cove.log")));
-            std::process::exit(1);
+        // not on every turn: for a launchd job this runs launchctl
+        if checked.elapsed() > Duration::from_millis(250) {
+            checked = Instant::now();
+            if let Some(why) = engine.exited() {
+                launch::cleanup();
+                println!("\ncove exited early ({why}); see {}", paths::tilde(&log));
+                std::process::exit(1);
+            }
         }
         if let Some(s) = ctl("status") {
             if s["ready"].as_bool() == Some(true) {
@@ -192,11 +190,13 @@ fn stop() {
     while unsafe { libc::kill(pid, 0) } == 0 {
         if t.elapsed() > Duration::from_secs(25) {
             unsafe { libc::kill(pid, libc::SIGKILL) };
+            launch::cleanup();
             println!("forced stop");
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    launch::cleanup();
     println!("stopped in {:.2}s", t.elapsed().as_secs_f64());
 }
 
